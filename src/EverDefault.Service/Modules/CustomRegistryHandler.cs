@@ -73,13 +73,26 @@ namespace EverDefault.Service.Modules
             }
         }
 
+        /// <summary>
+        /// Captures only the value the rule targets. A custom-registry rule names exactly one
+        /// value, so the whole key must never be treated as the rule's scope.
+        /// </summary>
+        private IReadOnlyList<RegistryValueData> CaptureTargetValues(CustomRegistryRule rule)
+        {
+            var valueName = rule.ValueName ?? string.Empty;
+            return RegistrySnapshotter.Capture(_ctx.Registry, ResolvePatterns(rule.KeyPatterns), true)
+                .Where(v => string.Equals(v.Name ?? string.Empty, valueName,
+                    StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
+
         public void CaptureBaseline(RuleBase rule)
         {
             var custom = rule as CustomRegistryRule;
             if (custom == null)
                 return;
 
-            var values = RegistrySnapshotter.Capture(_ctx.Registry, ResolvePatterns(custom.KeyPatterns), true);
+            var values = CaptureTargetValues(custom);
             var records = values.Select(v => new BaselineRecord
             {
                 KeyPath = v.KeyPath,
@@ -154,7 +167,7 @@ namespace EverDefault.Service.Modules
             if (custom == null)
                 return;
 
-            var current = RegistrySnapshotter.Capture(_ctx.Registry, ResolvePatterns(custom.KeyPatterns), true);
+            var current = CaptureTargetValues(custom);
             var currentMap = current.ToDictionary(v => v.KeyPath + Separator + v.Name, v => v,
                 StringComparer.OrdinalIgnoreCase);
 

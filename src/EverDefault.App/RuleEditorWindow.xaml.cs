@@ -34,12 +34,20 @@ namespace EverDefault.App
             Basic.SelectionChanged += (s, e) => AdvancedTab.IsEnabled = true;
 
             Title = existing == null ? "添加保护" : "编辑保护";
-            SubText.Text = "基础配置适合大多数情况；需要精确控制时再切换到高级配置。";
+
+            // The basic tab only exists for the friendly default-app and This PC flows.
+            // Custom registry rules are edited in the advanced tab only.
+            var customRegistry = module == RuleModule.CustomRegistry;
+            BasicTab.Visibility = customRegistry ? Visibility.Collapsed : Visibility.Visible;
+            SubText.Text = customRegistry
+                ? "自定义注册表规则请在高级配置中精确填写键路径和值。"
+                : "基础配置适合大多数情况；需要精确控制时再切换到高级配置。";
 
             if (existing != null)
             {
                 _draft = existing;
-                Basic.LoadRule(existing);
+                if (!customRegistry)
+                    Basic.LoadRule(existing);
                 Advanced.LoadRule(existing);
 
                 var appRule = existing as DefaultAppRule;
@@ -50,7 +58,7 @@ namespace EverDefault.App
             }
             else
             {
-                Tabs.SelectedIndex = 0;
+                Tabs.SelectedIndex = customRegistry ? 1 : 0;
             }
         }
 

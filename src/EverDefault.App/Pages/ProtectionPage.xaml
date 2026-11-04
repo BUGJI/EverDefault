@@ -22,8 +22,6 @@
                         Content="保护某个文件类型" MinWidth="136" Margin="0,0,8,6" Click="OnAddFileType" />
                 <Button x:Name="AddNameSpaceButton" Style="{StaticResource SubtleButton}"
                         Content="整理此电脑" MinWidth="106" Margin="0,0,8,6" Click="OnAddNameSpace" />
-                <Button x:Name="AddCustomButton" Style="{StaticResource SubtleButton}"
-                        Content="保护系统设置" MinWidth="106" Margin="0,0,8,6" Click="OnAddCustom" />
             </WrapPanel>
 
             <WrapPanel Margin="0,2,0,0">

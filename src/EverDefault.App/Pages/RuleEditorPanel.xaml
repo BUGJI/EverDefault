@@ -106,8 +106,12 @@
                             <DockPanel Margin="0,3">
                                 <TextBlock Text="删除范围" Style="{StaticResource FieldLabel}"
                                            ToolTip="仅命名空间项最安全；同时删除 CLSID 会一并清理对应的 COM 注册信息。" />
-                                <ComboBox x:Name="NsScopeBox" DisplayMemberPath="Text" SelectedValuePath="Value" />
+                                <ComboBox x:Name="NsScopeBox" DisplayMemberPath="Text" SelectedValuePath="Value"
+                                          SelectionChanged="OnNsScopeChanged" />
                             </DockPanel>
+                            <TextBlock x:Name="NsScopeWarning" Style="{StaticResource DangerText}"
+                                       TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"
+                                       Text="警告：同时删除 CLSID 会移除该组件的 COM 注册信息，可能影响其它功能。仅在确认是残留项时使用；删除前会自动备份。" />
                             <CheckBox x:Name="RefreshShellBox" Content="删除后刷新资源管理器(SHChangeNotify)" Margin="0,6,0,0" />
                         </StackPanel>
 

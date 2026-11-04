@@ -8,6 +8,9 @@ namespace EverDefault.Registry.Access
 
         RegistryValueData ReadValue(string fullKeyPath, string valueName);
 
+        /// <summary>Creates the key (and its parents) when it does not exist.</summary>
+        void EnsureKey(string fullKeyPath);
+
         void WriteValue(string fullKeyPath, string valueName, string kind, string data);
 
         void DeleteValue(string fullKeyPath, string valueName);

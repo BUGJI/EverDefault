@@ -72,28 +72,77 @@
             <StackPanel x:Name="NameSpaceSection" Visibility="Collapsed">
                 <TextBlock Text="整理此电脑" Style="{StaticResource SectionHeader}" />
                 <TextBlock Style="{StaticResource HintText}"
-                           Text="扫描“此电脑”和桌面上多出来的图标，勾选后一键移除。" />
+                           Text="扫描“此电脑”和桌面上多出来的图标。系统项会被锁定；安全项可一键选中，其它项需要逐条确认。" />
 
                 <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
                     <Button x:Name="ScanNameSpaceButton" Content="扫描此电脑" MinWidth="100" Click="OnScanNameSpace" />
-                    <TextBox x:Name="NsSearchBox" Width="220" Margin="8,0,0,0"
+                    <TextBox x:Name="NsSearchBox" Width="170" Margin="8,0,0,0"
                              ToolTip="按名称或路径过滤。" TextChanged="OnNsSearchChanged" />
-                    <Button Content="全不选" MinWidth="72" Margin="8,0,0,0" Click="OnNsSelectNone" />
+                    <ComboBox x:Name="NsFilterBox" Width="130" Margin="8,0,0,0"
+                              SelectionChanged="OnNsFilterChanged" SelectedIndex="0">
+                        <ComboBoxItem Content="全部" Tag="all" />
+                        <ComboBoxItem Content="只看安全可清理" Tag="safe" />
+                        <ComboBoxItem Content="隐藏系统项" Tag="nosystem" />
+                    </ComboBox>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                    <Button Content="全选安全项" MinWidth="88" Margin="0,0,8,0" Click="OnNsSelectSafe" />
+                    <Button Content="全不选" MinWidth="72" Margin="0,0,8,0" Click="OnNsSelectNone" />
+                    <Button Content="恢复上次清理" MinWidth="96" Click="OnRestoreNameSpace" />
                 </StackPanel>
 
                 <TextBlock x:Name="NsStatusText" Style="{StaticResource HintText}" Margin="0,8,0,6" />
-                <ListBox x:Name="NsList" MaxHeight="260"
+                <ListBox x:Name="NsList" MaxHeight="280"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                     <ListBox.ItemTemplate>
                         <DataTemplate>
                             <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}"
                                       Click="OnNsClicked" Margin="0,2">
                                 <StackPanel>
-                                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" />
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold"
+                                                   VerticalAlignment="Center" />
+                                        <Border x:Name="RiskChip" Margin="8,0,0,0" Padding="7,1"
+                                                CornerRadius="9"
+                                                Background="{DynamicResource ControlBackgroundBrush}">
+                                            <TextBlock x:Name="RiskLabel" Text="{Binding RiskText}"
+                                                       FontSize="{StaticResource FontSizeCaption}"
+                                                       Foreground="{DynamicResource TextMutedBrush}" />
+                                        </Border>
+                                    </StackPanel>
                                     <TextBlock Text="{Binding Detail}" FontSize="{StaticResource FontSizeCaption}"
                                                Foreground="{DynamicResource TextMutedBrush}" />
+                                    <TextBlock Text="{Binding Evidence}" FontSize="{StaticResource FontSizeCaption}"
+                                               TextWrapping="Wrap"
+                                               Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0" />
                                 </StackPanel>
                             </CheckBox>
+                            <DataTemplate.Triggers>
+                                <DataTrigger Binding="{Binding Risk}" Value="Safe">
+                                    <Setter TargetName="RiskChip" Property="Background"
+                                            Value="{DynamicResource SuccessSubtleBrush}" />
+                                    <Setter TargetName="RiskLabel" Property="Foreground"
+                                            Value="{DynamicResource SuccessBrush}" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding Risk}" Value="Optional">
+                                    <Setter TargetName="RiskChip" Property="Background"
+                                            Value="{DynamicResource WarningSubtleBrush}" />
+                                    <Setter TargetName="RiskLabel" Property="Foreground"
+                                            Value="{DynamicResource WarningBrush}" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding Risk}" Value="Caution">
+                                    <Setter TargetName="RiskChip" Property="Background"
+                                            Value="{DynamicResource WarningSubtleBrush}" />
+                                    <Setter TargetName="RiskLabel" Property="Foreground"
+                                            Value="{DynamicResource WarningBrush}" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding Risk}" Value="Protected">
+                                    <Setter TargetName="RiskChip" Property="Background"
+                                            Value="{DynamicResource DangerSubtleBrush}" />
+                                    <Setter TargetName="RiskLabel" Property="Foreground"
+                                            Value="{DynamicResource DangerBrush}" />
+                                </DataTrigger>
+                            </DataTemplate.Triggers>
                         </DataTemplate>
                     </ListBox.ItemTemplate>
                 </ListBox>
@@ -101,30 +150,6 @@
                 <local:ProtectionPreview x:Name="NsPreview" Margin="0,14,0,0" />
             </StackPanel>
 
-            <!-- System settings -->
-            <StackPanel x:Name="CustomSection" Visibility="Collapsed">
-                <TextBlock Text="保护系统设置" Style="{StaticResource SectionHeader}" />
-                <TextBlock Style="{StaticResource HintText}"
-                           Text="勾选想让 EverDefault 替你守住的设置。其它注册表项请到“高级配置”填写。" />
-
-                <ItemsControl x:Name="PresetList" Margin="0,10,0,0">
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate>
-                            <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}"
-                                      Click="OnPresetClicked" Margin="0,5">
-                                <StackPanel>
-                                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" />
-                                    <TextBlock Text="{Binding Detail}" FontSize="{StaticResource FontSizeCaption}"
-                                               TextWrapping="Wrap"
-                                               Foreground="{DynamicResource TextMutedBrush}" />
-                                </StackPanel>
-                            </CheckBox>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
-
-                <local:ProtectionPreview x:Name="CustomPreview" Margin="0,14,0,0" />
-            </StackPanel>
         </StackPanel>
     </ScrollViewer>
 </UserControl>

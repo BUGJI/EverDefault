@@ -60,6 +60,19 @@ namespace EverDefault.Registry.Access
             }
         }
 
+        public void EnsureKey(string fullKeyPath)
+        {
+            var path = RegPath.Parse(fullKeyPath);
+            using (var baseKey = GetBaseKey(path.Hive, true))
+            using (var key = string.IsNullOrEmpty(path.SubKey)
+                ? baseKey
+                : baseKey.CreateSubKey(path.SubKey))
+            {
+                if (key == null)
+                    throw new InvalidOperationException("Cannot create key: " + fullKeyPath);
+            }
+        }
+
         public void WriteValue(string fullKeyPath, string valueName, string kind, string data)
         {
             var path = RegPath.Parse(fullKeyPath);

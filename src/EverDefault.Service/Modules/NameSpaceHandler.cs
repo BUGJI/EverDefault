@@ -45,28 +45,47 @@ namespace EverDefault.Service.Modules
             var entries = NameSpaceScanner.Scan(_ctx.Registry, roots);
             var changed = false;
 
-            foreach (var entry in entries)
+            var matched = entries.Where(entry => Matches(ns, entry)).ToList();
+            if (matched.Count > 0)
             {
-                if (!Matches(ns, entry))
-                    continue;
+                // Snapshot the whole batch first. If the snapshot cannot be written, skip every
+                // deletion so the user never loses entries without a way back.
+                var backup = NameSpaceBackupService.CaptureMany(
+                    _ctx.Registry, matched, ns.DeleteScope, rule.Name);
 
-                try
+                if (backup == null)
                 {
-                    _ctx.Registry.DeleteKey(entry.NameSpaceKeyPath, false);
-
-                    if (ns.DeleteScope >= NameSpaceDeleteScope.WithClsid && !string.IsNullOrEmpty(entry.ClsidKeyPath))
-                        _ctx.Registry.DeleteKey(entry.ClsidKeyPath, true);
-
-                    // WithClsidAndShellFolder is a superset handled by the recursive CLSID delete today.
-                    _ctx.WriteLog(rule, entry.NameSpaceKeyPath, entry.DisplayName, entry.Guid, null,
-                        "Delete", "deleted", origin, "namespace entry removed");
-                    changed = true;
+                    foreach (var entry in matched)
+                    {
+                        _ctx.WriteLog(rule, entry.NameSpaceKeyPath, entry.DisplayName, entry.Guid, null,
+                            "Delete", "failed", origin, "备份失败，已跳过删除");
+                    }
                 }
-                catch (Exception ex)
+                else
                 {
-                    _ctx.WriteLog(rule, entry.NameSpaceKeyPath, entry.DisplayName, entry.Guid, null,
-                        "Delete", "failed", origin, ex.Message);
-                    _ctx.WriteTrace("namespace delete failed: " + ex.Message);
+                    foreach (var entry in matched)
+                    {
+                        try
+                        {
+                            _ctx.Registry.DeleteKey(entry.NameSpaceKeyPath, false);
+
+                            if (ns.DeleteScope >= NameSpaceDeleteScope.WithClsid
+                                && !string.IsNullOrEmpty(entry.ClsidKeyPath))
+                                _ctx.Registry.DeleteKey(entry.ClsidKeyPath, true);
+
+                            // WithClsidAndShellFolder is a superset handled by the recursive CLSID delete today.
+                            _ctx.WriteLog(rule, entry.NameSpaceKeyPath, entry.DisplayName, entry.Guid, null,
+                                "Delete", "deleted", origin,
+                                "namespace entry removed (backup: " + backup.Id + ")");
+                            changed = true;
+                        }
+                        catch (Exception ex)
+                        {
+                            _ctx.WriteLog(rule, entry.NameSpaceKeyPath, entry.DisplayName, entry.Guid, null,
+                                "Delete", "failed", origin, ex.Message);
+                            _ctx.WriteTrace("namespace delete failed: " + ex.Message);
+                        }
+                    }
                 }
             }
 

@@ -45,6 +45,22 @@ namespace EverDefault.Core.Model
         WithClsidAndShellFolder = 2
     }
 
+    /// <summary>How safe a discovered "This PC"/Desktop namespace entry is to remove.</summary>
+    public enum NameSpaceRiskLevel
+    {
+        /// <summary>Built-in Windows item; removing it can break Explorer.</summary>
+        Protected = 0,
+
+        /// <summary>Orphaned or duplicated entry; safe to clean up.</summary>
+        Safe = 1,
+
+        /// <summary>User-pinned folder or other item the user may still want.</summary>
+        Optional = 2,
+
+        /// <summary>Third-party entry whose owner still exists; needs a per-item decision.</summary>
+        Caution = 3
+    }
+
     public enum ValueMatchType
     {
         AnyChange = 0,

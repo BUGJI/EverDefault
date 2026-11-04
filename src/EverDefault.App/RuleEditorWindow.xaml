@@ -20,7 +20,7 @@
         <TabControl x:Name="Tabs" Grid.Row="1" Margin="0,12,0,0"
                     Background="Transparent" BorderThickness="0"
                     SelectionChanged="OnTabChanged">
-            <TabItem Header="基础配置" Style="{StaticResource CardTab}">
+            <TabItem x:Name="BasicTab" Header="基础配置" Style="{StaticResource CardTab}">
                 <local:BasicConfigView x:Name="Basic" />
             </TabItem>
             <TabItem x:Name="AdvancedTab" Header="高级配置" Style="{StaticResource CardTab}">

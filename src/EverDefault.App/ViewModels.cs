@@ -279,7 +279,7 @@ namespace EverDefault.App
             var custom = rule as CustomRegistryRule;
             if (custom != null)
             {
-                var label = string.IsNullOrWhiteSpace(rule.Name) ? "一项系统设置" : "「" + rule.Name + "」";
+                var label = string.IsNullOrWhiteSpace(rule.Name) ? "一项自定义注册表规则" : "「" + rule.Name + "」";
                 if (item.IsFailed)
                 {
                     item.Title = "设置没能还原";

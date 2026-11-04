@@ -433,6 +433,20 @@ namespace EverDefault.App
             RefreshAutoName();
         }
 
+        private void OnNsScopeChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (NsScopeWarning == null)
+                return;
+
+            var scope = NsScopeBox.SelectedValue is NameSpaceDeleteScope
+                ? (NameSpaceDeleteScope)NsScopeBox.SelectedValue
+                : NameSpaceDeleteScope.NameSpaceOnly;
+
+            NsScopeWarning.Visibility = scope == NameSpaceDeleteScope.NameSpaceOnly
+                ? Visibility.Collapsed
+                : Visibility.Visible;
+        }
+
         private void OnEditedText(object sender, TextChangedEventArgs e)
         {
             OnEdited(sender, e);

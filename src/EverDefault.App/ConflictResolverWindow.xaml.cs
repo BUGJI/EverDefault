@@ -26,7 +26,7 @@ namespace EverDefault.App
             get
             {
                 var module = Rule.Module == RuleModule.DefaultApp ? "默认应用"
-                    : Rule.Module == RuleModule.NameSpace ? "此电脑" : "系统设置";
+                    : Rule.Module == RuleModule.NameSpace ? "此电脑" : "自定义注册表";
                 return module + " · " + (Rule.Enabled ? "启用中" : "已停用");
             }
         }

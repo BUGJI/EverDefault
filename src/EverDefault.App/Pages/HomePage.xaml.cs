@@ -60,7 +60,6 @@ namespace EverDefault.App
                 BrowserStateText.Text = "后台保护未运行";
                 DocsStateText.Text = "后台保护未运行";
                 NameSpaceStateText.Text = "后台保护未运行";
-                SettingsStateText.Text = "后台保护未运行";
                 return;
             }
 
@@ -243,12 +242,6 @@ namespace EverDefault.App
                 return;
             }
 
-            if (tag == "settings")
-            {
-                await OpenEditor(RuleModule.CustomRegistry);
-                return;
-            }
-
             if (tag == "browser")
             {
                 await ProtectCurrent(new List<string>(), new List<string> { "http", "https", "mailto" });
@@ -362,10 +355,6 @@ namespace EverDefault.App
 
             NameSpaceStateText.Text = rules.Any(r => r.Module == RuleModule.NameSpace)
                 ? "已添加此电脑保护"
-                : "尚未添加";
-
-            SettingsStateText.Text = rules.Any(r => r.Module == RuleModule.CustomRegistry)
-                ? "已添加系统设置保护"
                 : "尚未添加";
         }
 

@@ -39,7 +39,6 @@ namespace EverDefault.App
             AddAppButton.IsEnabled = _serviceRunning;
             AddFileTypeButton.IsEnabled = _serviceRunning;
             AddNameSpaceButton.IsEnabled = _serviceRunning;
-            AddCustomButton.IsEnabled = _serviceRunning;
             ProtectionList.IsEnabled = _serviceRunning;
             SearchBox.IsEnabled = _serviceRunning;
             FilterBox.IsEnabled = _serviceRunning;
@@ -155,11 +154,6 @@ namespace EverDefault.App
         private async void OnAddNameSpace(object sender, RoutedEventArgs e)
         {
             await AddViaEditor(RuleModule.NameSpace);
-        }
-
-        private async void OnAddCustom(object sender, RoutedEventArgs e)
-        {
-            await AddViaEditor(RuleModule.CustomRegistry);
         }
 
         private async System.Threading.Tasks.Task AddViaEditor(RuleModule module)

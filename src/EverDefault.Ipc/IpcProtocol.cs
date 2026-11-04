@@ -25,6 +25,9 @@ namespace EverDefault.Ipc
         public const string CommandPauseAll = "pauseAll";
         public const string CommandResumeAll = "resumeAll";
         public const string CommandScanNamespaces = "scanNamespaces";
+        public const string CommandListNameSpaceBackups = "listNameSpaceBackups";
+        public const string CommandRestoreLatestNameSpaceBackup = "restoreLatestNameSpaceBackup";
+        public const string CommandRestoreNameSpaceBackup = "restoreNameSpaceBackup";
         public const string CommandRunAll = "runAll";
         public const string CommandRunRule = "runRule";
         public const string CommandRunRules = "runRules";
@@ -110,11 +113,59 @@ namespace EverDefault.Ipc
         public string ClsidKeyPath { get; set; }
 
         public string Location { get; set; }
+
+        /// <summary>Scope: "所有用户" or "当前用户".</summary>
+        public string Scope { get; set; }
+
+        /// <summary>Safety classification computed by the scanner.</summary>
+        public NameSpaceRiskLevel Risk { get; set; }
+
+        /// <summary>Why the scanner assigned <see cref="Risk"/>.</summary>
+        public string Evidence { get; set; }
+
+        /// <summary>Product/company name of the server binary, when known.</summary>
+        public string OwnerApp { get; set; }
+
+        public string ServerPath { get; set; }
+
+        public bool ServerExists { get; set; }
+
+        public bool IsSystem { get; set; }
+
+        public bool IsDuplicate { get; set; }
     }
 
     public sealed class NameSpaceScanResult
     {
         public List<NameSpaceScanEntry> Entries { get; set; } = new List<NameSpaceScanEntry>();
+    }
+
+    /// <summary>Lightweight metadata shown before restoring a namespace backup.</summary>
+    public sealed class NameSpaceBackupInfo
+    {
+        public string Id { get; set; }
+
+        public System.DateTime CreatedUtc { get; set; }
+
+        public string RuleName { get; set; }
+
+        public string Summary { get; set; }
+
+        public int KeyCount { get; set; }
+    }
+
+    public sealed class NameSpaceBackupListResult
+    {
+        public List<NameSpaceBackupInfo> Backups { get; set; } = new List<NameSpaceBackupInfo>();
+    }
+
+    public sealed class NameSpaceRestoreResult
+    {
+        public bool Success { get; set; }
+
+        public string BackupId { get; set; }
+
+        public string Message { get; set; }
     }
 
     /// <summary>How the engine that answered the request is being hosted.</summary>

@@ -7,6 +7,7 @@ using EverDefault.Core.Model;
 using EverDefault.Core.Os;
 using EverDefault.Core.Storage;
 using EverDefault.Ipc;
+using EverDefault.Persistence;
 using EverDefault.Registry.Access;
 using EverDefault.Registry.NameSpace;
 using EverDefault.Registry.Users;
@@ -31,6 +32,7 @@ namespace EverDefault.Service.Hosting
         private readonly IRegistryAccess _registry;
         private readonly OsInfo _os;
         private readonly RuleConflictDetector _detector = new RuleConflictDetector();
+        private readonly NameSpaceBackupStore _nameSpaceBackups = new NameSpaceBackupStore();
         private readonly Dictionary<RuleModule, IRuleModuleHandler> _handlers;
         private readonly List<WatcherRegistration> _watchers = new List<WatcherRegistration>();
         private readonly Dictionary<Guid, DateTime> _nextDue = new Dictionary<Guid, DateTime>();
@@ -887,7 +889,15 @@ namespace EverDefault.Service.Hosting
                 TargetPath = entry.TargetPath,
                 NameSpaceKeyPath = entry.NameSpaceKeyPath,
                 ClsidKeyPath = entry.ClsidKeyPath,
-                Location = DescribeLocation(entry.NameSpaceKeyPath)
+                Location = DescribeLocation(entry.NameSpaceKeyPath),
+                Scope = DescribeScope(entry.NameSpaceKeyPath),
+                Risk = entry.Risk,
+                Evidence = entry.Evidence,
+                OwnerApp = entry.OwnerApp,
+                ServerPath = entry.ServerPath,
+                ServerExists = entry.ServerExists,
+                IsSystem = entry.IsSystem,
+                IsDuplicate = entry.IsDuplicate
             }).ToList();
         }
 
@@ -904,6 +914,69 @@ namespace EverDefault.Service.Hosting
                 return where + " · 当前用户";
 
             return where + " · 所有用户";
+        }
+
+        private static string DescribeScope(string keyPath)
+        {
+            var text = keyPath ?? string.Empty;
+            var currentUser = text.StartsWith(@"HKEY_USERS\", StringComparison.OrdinalIgnoreCase)
+                              || text.StartsWith(@"HKEY_CURRENT_USER", StringComparison.OrdinalIgnoreCase);
+            return currentUser ? "当前用户" : "所有用户";
+        }
+
+        public List<NameSpaceBackupInfo> ListNameSpaceBackups()
+        {
+            return _nameSpaceBackups.List()
+                .Select(backup => new NameSpaceBackupInfo
+                {
+                    Id = backup.Id,
+                    CreatedUtc = backup.CreatedUtc,
+                    RuleName = backup.RuleName,
+                    Summary = backup.Summary,
+                    KeyCount = backup.Keys == null ? 0 : backup.Keys.Count
+                })
+                .ToList();
+        }
+
+        public NameSpaceRestoreResult RestoreLatestNameSpaceBackup()
+        {
+            return RestoreNameSpaceBackup(_nameSpaceBackups.Latest());
+        }
+
+        public NameSpaceRestoreResult RestoreNameSpaceBackup(string id)
+        {
+            return RestoreNameSpaceBackup(_nameSpaceBackups.Load(id));
+        }
+
+        private NameSpaceRestoreResult RestoreNameSpaceBackup(NameSpaceBackup backup)
+        {
+            if (backup == null)
+            {
+                return new NameSpaceRestoreResult
+                {
+                    Success = false,
+                    Message = "没有可恢复的命名空间备份。"
+                };
+            }
+
+            string error;
+            if (!NameSpaceBackupService.Restore(_registry, backup, out error))
+            {
+                return new NameSpaceRestoreResult
+                {
+                    Success = false,
+                    BackupId = backup.Id,
+                    Message = "恢复失败：" + error
+                };
+            }
+
+            RaiseTrace("namespace backup restored: " + backup.Id);
+            return new NameSpaceRestoreResult
+            {
+                Success = true,
+                BackupId = backup.Id,
+                Message = "已恢复「" + backup.Summary + "」。"
+            };
         }
 
         private void RaiseTrace(string message)

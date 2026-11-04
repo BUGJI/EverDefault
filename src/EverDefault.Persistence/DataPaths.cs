@@ -39,5 +39,10 @@ namespace EverDefault.Persistence
         {
             get { return Path.Combine(Root, "settings.json"); }
         }
+
+        public static string NameSpaceBackupDirectory
+        {
+            get { return Path.Combine(Root, "namespace-backups"); }
+        }
     }
 }

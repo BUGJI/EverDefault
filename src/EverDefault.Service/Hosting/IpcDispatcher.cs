@@ -117,6 +117,19 @@ namespace EverDefault.Service.Hosting
                         return IpcResponse.Ok(PipeJson.Serialize(
                             new NameSpaceScanResult { Entries = _host.ScanNameSpaces() }));
 
+                    case IpcProtocol.CommandListNameSpaceBackups:
+                        return IpcResponse.Ok(PipeJson.Serialize(new NameSpaceBackupListResult
+                        {
+                            Backups = _host.ListNameSpaceBackups()
+                        }));
+
+                    case IpcProtocol.CommandRestoreLatestNameSpaceBackup:
+                        return IpcResponse.Ok(PipeJson.Serialize(_host.RestoreLatestNameSpaceBackup()));
+
+                    case IpcProtocol.CommandRestoreNameSpaceBackup:
+                        return IpcResponse.Ok(PipeJson.Serialize(
+                            _host.RestoreNameSpaceBackup(PipeJson.Deserialize<string>(request.Payload))));
+
                     case IpcProtocol.CommandRunAll:
                         return IpcResponse.Ok(PipeJson.Serialize(_host.RunAllNow()));
 

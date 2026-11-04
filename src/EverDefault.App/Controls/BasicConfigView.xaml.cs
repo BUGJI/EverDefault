@@ -90,61 +90,47 @@ namespace EverDefault.App
             }
         }
 
-        public bool IsSelected
+        public NameSpaceRiskLevel Risk
         {
-            get { return _selected; }
-            set
+            get { return Entry.Risk; }
+        }
+
+        public string RiskText
+        {
+            get
             {
-                if (_selected == value)
-                    return;
-                _selected = value;
-                OnPropertyChanged("IsSelected");
+                switch (Entry.Risk)
+                {
+                    case NameSpaceRiskLevel.Safe:
+                        return "安全可清理";
+                    case NameSpaceRiskLevel.Optional:
+                        return "需确认";
+                    case NameSpaceRiskLevel.Caution:
+                        return "谨慎";
+                    default:
+                        return "系统项";
+                }
             }
         }
 
-        public event PropertyChangedEventHandler PropertyChanged;
-
-        private void OnPropertyChanged(string name)
+        public string Evidence
         {
-            var handler = PropertyChanged;
-            if (handler != null)
-                handler(this, new PropertyChangedEventArgs(name));
-        }
-    }
-
-    public sealed class SettingPresetOption : INotifyPropertyChanged
-    {
-        private bool _selected;
-
-        public SettingPresetOption(
-            string title, string detail, string keyPath, string valueName,
-            string expectedKind, string expectedData)
-        {
-            Title = title;
-            Detail = detail;
-            KeyPath = keyPath;
-            ValueName = valueName;
-            ExpectedKind = expectedKind;
-            ExpectedData = expectedData;
+            get { return Entry.Evidence; }
         }
 
-        public string Title { get; private set; }
-
-        public string Detail { get; private set; }
-
-        public string KeyPath { get; private set; }
-
-        public string ValueName { get; private set; }
-
-        public string ExpectedKind { get; private set; }
-
-        public string ExpectedData { get; private set; }
+        public bool CanRemove
+        {
+            get { return Entry.Risk != NameSpaceRiskLevel.Protected; }
+        }
 
         public bool IsSelected
         {
             get { return _selected; }
             set
             {
+                if (value && !CanRemove)
+                    value = false;
+
                 if (_selected == value)
                     return;
                 _selected = value;
@@ -168,17 +154,10 @@ namespace EverDefault.App
     /// </summary>
     public partial class BasicConfigView : UserControl
     {
-        private const string ExplorerAdvanced =
-            @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
-
-        private const string ExplorerPolicy =
-            @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
-
         private IAppHost _host;
         private readonly ObservableCollection<AppInfo> _apps = new ObservableCollection<AppInfo>();
         private readonly DispatcherTimer _previewTimer;
         private readonly List<ExtensionOption> _extensionOptions = new List<ExtensionOption>();
-        private readonly List<SettingPresetOption> _presetOptions = new List<SettingPresetOption>();
         private List<NameSpaceOption> _nsOptions = new List<NameSpaceOption>();
 
         private RuleModule _module = RuleModule.DefaultApp;
@@ -199,7 +178,6 @@ namespace EverDefault.App
 
             BuildCategories();
             BuildExtensions();
-            BuildPresets();
             RefreshExtensionList();
 
             _previewTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
@@ -267,7 +245,6 @@ namespace EverDefault.App
             _module = module;
             AppSection.Visibility = module == RuleModule.DefaultApp ? Visibility.Visible : Visibility.Collapsed;
             NameSpaceSection.Visibility = module == RuleModule.NameSpace ? Visibility.Visible : Visibility.Collapsed;
-            CustomSection.Visibility = module == RuleModule.CustomRegistry ? Visibility.Visible : Visibility.Collapsed;
             ExistingHint.Visibility = Visibility.Collapsed;
             UpdatePreviews();
         }
@@ -340,13 +317,6 @@ namespace EverDefault.App
                 NsPreview.ShowMessage("\uE8B7", "此电脑保护项",
                     string.IsNullOrWhiteSpace(rule.Name) ? "已在高级配置中设置。" : rule.Name,
                     "基础配置只负责新建保护，修改请用高级配置。");
-            else
-                CustomPreview.ShowSettings("系统设置保护项",
-                    new List<KeyValuePair<string, string>>
-                    {
-                        new KeyValuePair<string, string>("名称", rule != null ? rule.Name : string.Empty)
-                    },
-                    "基础配置只负责新建保护，修改请用高级配置。");
         }
 
         public List<RuleBase> BuildRules(out string error)
@@ -368,7 +338,8 @@ namespace EverDefault.App
                     case RuleModule.NameSpace:
                         return BuildNameSpaces(out error);
                     default:
-                        return BuildSettings(out error);
+                        error = "自定义注册表规则请在高级配置中编辑。";
+                        return null;
                 }
             }
             catch (Exception ex)
@@ -480,37 +451,6 @@ namespace EverDefault.App
             return rules;
         }
 
-        private List<RuleBase> BuildSettings(out string error)
-        {
-            error = null;
-            var selected = _presetOptions.Where(p => p.IsSelected).ToList();
-            if (selected.Count == 0)
-            {
-                error = "请至少勾选一项要保护的设置。";
-                return null;
-            }
-
-            var rules = new List<RuleBase>();
-            foreach (var preset in selected)
-            {
-                rules.Add(new CustomRegistryRule
-                {
-                    Name = preset.Title,
-                    Mode = RuleMode.Monitor,
-                    Action = RuleAction.Restore,
-                    Enabled = true,
-                    KeyPatterns = new List<string> { preset.KeyPath },
-                    ValueName = preset.ValueName,
-                    MatchType = ValueMatchType.Exact,
-                    ExpectedKind = preset.ExpectedKind,
-                    ExpectedData = preset.ExpectedData,
-                    OnMismatch = RuleAction.Restore
-                });
-            }
-
-            return rules;
-        }
-
         private static void ApplyDefaults(RuleBase rule)
         {
             rule.Mode = RuleMode.Monitor;
@@ -551,31 +491,6 @@ namespace EverDefault.App
             }
 
             _extensionOptions.Sort((a, b) => string.Compare(a.Extension, b.Extension, StringComparison.OrdinalIgnoreCase));
-        }
-
-        private void BuildPresets()
-        {
-            _presetOptions.Add(new SettingPresetOption(
-                "显示文件扩展名",
-                "让资源管理器始终显示 .pdf、.exe 等扩展名，避免改错文件。",
-                ExplorerAdvanced, "HideFileExt", "DWord", "0"));
-
-            _presetOptions.Add(new SettingPresetOption(
-                "显示隐藏文件",
-                "资源管理器始终显示隐藏文件。",
-                ExplorerAdvanced, "Hidden", "DWord", "1"));
-
-            _presetOptions.Add(new SettingPresetOption(
-                "关闭最近使用记录",
-                "不在“快速访问”里记录最近打开过的文件。",
-                ExplorerAdvanced, "Start_TrackDocs", "DWord", "0"));
-
-            _presetOptions.Add(new SettingPresetOption(
-                "禁止自动播放",
-                "插入 U 盘或光盘时不自动运行。",
-                ExplorerPolicy, "NoDriveTypeAutoRun", "DWord", "255"));
-
-            PresetList.ItemsSource = _presetOptions;
         }
 
         private void OnModeChanged(object sender, RoutedEventArgs e)
@@ -708,17 +623,47 @@ namespace EverDefault.App
             UpdatePreviews();
         }
 
-        private void OnPresetClicked(object sender, RoutedEventArgs e)
-        {
-            UpdatePreviews();
-        }
-
         private void OnNsClicked(object sender, RoutedEventArgs e)
         {
+            var check = sender as CheckBox;
+            var option = check == null ? null : check.DataContext as NameSpaceOption;
+            if (option == null)
+                return;
+
+            if (check.IsChecked == true)
+            {
+                if (option.Entry.Risk == NameSpaceRiskLevel.Protected)
+                {
+                    option.IsSelected = false;
+                    check.IsChecked = false;
+                    if (_host != null)
+                        _host.ShowInfo("这是 Windows 系统项，不能在这里清理。");
+                }
+                else if (option.Entry.Risk == NameSpaceRiskLevel.Optional
+                         || option.Entry.Risk == NameSpaceRiskLevel.Caution)
+                {
+                    var message = "确认移除「" + option.Title + "」？\n\n"
+                                  + "风险：" + option.RiskText + "\n"
+                                  + "依据：" + option.Evidence + "\n"
+                                  + "位置：" + option.Detail + "\n\n"
+                                  + "移除后可以在备份中恢复。";
+                    if (_host == null || !_host.Confirm(message))
+                    {
+                        option.IsSelected = false;
+                        check.IsChecked = false;
+                    }
+                }
+            }
+
             UpdatePreviews();
         }
 
         private async void OnScanNameSpace(object sender, RoutedEventArgs e)
+        {
+            await ScanNameSpacesAsync();
+        }
+
+        private async System.Threading.Tasks.Task ScanNameSpacesAsync()
         {
             if (_host == null || !_host.ServiceRunning)
             {
@@ -746,9 +691,20 @@ namespace EverDefault.App
                 _nsOptions = entries.Select(entry => new NameSpaceOption(entry)).ToList();
                 RefreshNameSpaceList();
 
-                NsStatusText.Text = _nsOptions.Count == 0
-                    ? "没有发现多余的项目。"
-                    : "发现 " + _nsOptions.Count + " 个项目，勾选后保存即可移除。";
+                if (_nsOptions.Count == 0)
+                {
+                    NsStatusText.Text = "没有发现命名空间项目。";
+                }
+                else
+                {
+                    var safe = _nsOptions.Count(o => o.Entry.Risk == NameSpaceRiskLevel.Safe);
+                    var optional = _nsOptions.Count(o => o.Entry.Risk == NameSpaceRiskLevel.Optional);
+                    var caution = _nsOptions.Count(o => o.Entry.Risk == NameSpaceRiskLevel.Caution);
+                    var locked = _nsOptions.Count(o => o.Entry.Risk == NameSpaceRiskLevel.Protected);
+                    NsStatusText.Text = "发现 " + _nsOptions.Count + " 个项目：安全可清理 "
+                        + safe + "、需确认 " + optional + "、谨慎 " + caution
+                        + "、系统项 " + locked + "（已锁定）。";
+                }
             }
             catch (Exception ex)
             {
@@ -772,11 +728,53 @@ namespace EverDefault.App
         private void RefreshNameSpaceList()
         {
             var query = (NsSearchBox.Text ?? string.Empty).Trim();
+            var filter = (NsFilterBox.SelectedItem as ComboBoxItem) == null
+                ? "all"
+                : (NsFilterBox.SelectedItem as ComboBoxItem).Tag as string ?? "all";
+
             NsList.ItemsSource = _nsOptions
-                .Where(o => query.Length == 0
-                            || o.Title.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0
-                            || o.Detail.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)
+                .Where(o => MatchesNameSpace(o, query, filter))
                 .ToList();
+        }
+
+        private static bool MatchesNameSpace(NameSpaceOption option, string query, string filter)
+        {
+            if (filter == "safe" && option.Entry.Risk != NameSpaceRiskLevel.Safe)
+                return false;
+            if (filter == "nosystem" && option.Entry.Risk == NameSpaceRiskLevel.Protected)
+                return false;
+
+            if (query.Length == 0)
+                return true;
+
+            return Contains(option.Title, query)
+                   || Contains(option.Detail, query)
+                   || Contains(option.Evidence, query);
+        }
+
+        private static bool Contains(string value, string query)
+        {
+            return !string.IsNullOrEmpty(value)
+                   && value.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private void OnNsFilterChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (!_initialized)
+                return;
+            RefreshNameSpaceList();
+        }
+
+        private void OnNsSelectSafe(object sender, RoutedEventArgs e)
+        {
+            foreach (var option in _nsOptions)
+            {
+                if (option.Entry.Risk == NameSpaceRiskLevel.Safe)
+                    option.IsSelected = true;
+            }
+
+            RefreshNameSpaceList();
+            UpdatePreviews();
         }
 
         private void OnNsSelectNone(object sender, RoutedEventArgs e)
@@ -785,6 +783,51 @@ namespace EverDefault.App
                 option.IsSelected = false;
             RefreshNameSpaceList();
             UpdatePreviews();
+        }
+
+        private async void OnRestoreNameSpace(object sender, RoutedEventArgs e)
+        {
+            if (_host == null || !_host.ServiceRunning)
+            {
+                NsStatusText.Text = "后台服务未运行，无法恢复。";
+                return;
+            }
+
+            if (!_host.Confirm(
+                "恢复最近一次清理？\n\n"
+                + "如果对应的清理规则仍在启用，恢复后可能会被再次移除。"))
+                return;
+
+            IpcResponse response;
+            try
+            {
+                response = await _host.SendAsync(IpcProtocol.CommandRestoreLatestNameSpaceBackup);
+            }
+            catch (Exception ex)
+            {
+                _host.ShowWarning("恢复失败：" + ex.Message);
+                return;
+            }
+
+            if (!response.Success)
+            {
+                _host.ShowWarning("恢复失败：" + response.Error);
+                return;
+            }
+
+            var result = PipeJson.Deserialize<NameSpaceRestoreResult>(response.Payload);
+            if (result == null)
+            {
+                _host.ShowWarning("恢复请求没有返回结果。");
+                return;
+            }
+
+            if (result.Success)
+                _host.ShowInfo(result.Message);
+            else
+                _host.ShowWarning(result.Message);
+
+            await ScanNameSpacesAsync();
         }
 
         private void OnGoAdvanced(object sender, RoutedEventArgs e)
@@ -859,18 +902,15 @@ namespace EverDefault.App
             }
             else if (_module == RuleModule.NameSpace)
             {
-                var count = _nsOptions.Count(o => o.IsSelected);
-                NsPreview.ShowMessage("\uE8B7", "整理此电脑",
-                    count == 0 ? "还没有勾选要清理的项目。" : "将移除选中的 " + count + " 个项目。",
-                    "如果程序重新创建这些图标，EverDefault 会再次移除。");
-            }
-            else
-            {
-                var selected = _presetOptions.Where(p => p.IsSelected).ToList();
-                CustomPreview.ShowSettings(
-                    selected.Count == 0 ? "系统设置保护" : "将保护 " + selected.Count + " 项设置",
-                    selected.Select(p => new KeyValuePair<string, string>(p.Title, p.ExpectedData)),
-                    "检测到修改时，会改回你保存时的值。");
+                var selected = _nsOptions.Where(o => o.IsSelected).ToList();
+                var safe = selected.Count(o => o.Entry.Risk == NameSpaceRiskLevel.Safe);
+                var needsCheck = selected.Count - safe;
+                var detail = selected.Count == 0
+                    ? "还没有勾选要清理的项目。"
+                    : "将移除选中的 " + selected.Count + " 个项目（安全 " + safe
+                      + (needsCheck > 0 ? "、需确认 " + needsCheck : string.Empty) + "）。";
+                NsPreview.ShowMessage("\uE8B7", "整理此电脑", detail,
+                    "系统项不会出现在可删除范围；删除前会自动备份，可在整理此电脑页恢复。");
             }
 
             var handler = SelectionChanged;

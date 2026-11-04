@@ -99,9 +99,9 @@ namespace EverDefault.App
             {
                 list.Add(new ProtectionItem
                 {
-                    Title = string.IsNullOrWhiteSpace(rule.Name) ? "系统设置保护" : rule.Name,
+                    Title = string.IsNullOrWhiteSpace(rule.Name) ? "自定义注册表保护" : rule.Name,
                     Subtitle = DescribeCustom(rule as CustomRegistryRule),
-                    ModuleText = "系统设置",
+                    ModuleText = "自定义注册表",
                     Glyph = "\uE713",
                     Module = RuleModule.CustomRegistry,
                     PrimaryId = rule.Id,

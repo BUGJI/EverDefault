@@ -13,6 +13,8 @@ EverDefault 会守住你选择的默认程序和系统设置。一旦被其他�
 
 安装后跟着向导勾几下就能用，不需要了解注册表、ProgId 或哈希算法。
 
+<img width=60% alt="image" src="https://github.com/user-attachments/assets/12caecd4-2fb4-4135-9da3-b1cfe97239ed" />
+
 ## 目录
 
 - [怎么用](#怎么用)

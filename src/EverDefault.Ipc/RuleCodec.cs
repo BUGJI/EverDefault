@@ -43,13 +43,7 @@ namespace EverDefault.Ipc
 
         private static Newtonsoft.Json.JsonSerializerSettings Create()
         {
-            return new Newtonsoft.Json.JsonSerializerSettings
-            {
-                TypeNameHandling = Newtonsoft.Json.TypeNameHandling.Objects,
-                NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore,
-                SerializationBinder = new SafeSerializationBinder(),
-                ContractResolver = new DictionaryTypeNameResolver()
-            };
+            return EverDefaultJson.Create();
         }
     }
 }

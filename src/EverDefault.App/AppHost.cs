@@ -6,30 +6,45 @@ using EverDefault.Ipc;
 
 namespace EverDefault.App
 {
-    /// <summary>Shared services the main window exposes to each page.</summary>
-    public interface IAppHost
+    /// <summary>Engine status and command channel.</summary>
+    public interface IAppConnection
     {
         bool ServiceRunning { get; }
 
         Task<IpcResponse> SendAsync(string command, object payload = null);
 
         void Refresh();
+    }
 
-        /// <summary>Switches the main window to a page key (home / protection / activity / settings).</summary>
-        void Navigate(string pageKey);
-
-        /// <summary>Opens the activity page with the given filter (all / blocked / failed).</summary>
-        void ShowActivity(string filter);
-
-        void ExportBackup();
-
-        void ImportBackup();
-
+    /// <summary>User-facing messages and confirmations.</summary>
+    public interface IDialogService
+    {
         void ShowInfo(string message);
 
         void ShowWarning(string message);
 
         bool Confirm(string message);
+    }
+
+    /// <summary>Page navigation.</summary>
+    public interface INavigationService
+    {
+        /// <summary>Switches the main window to a page key (home / protection / activity / settings).</summary>
+        void Navigate(string pageKey);
+
+        /// <summary>Opens the activity page with the given filter (all / blocked / failed).</summary>
+        void ShowActivity(string filter);
+    }
+
+    /// <summary>
+    /// Shared services the main window exposes to each page. Composed from narrower
+    /// interfaces so pages can depend on only the capability they use.
+    /// </summary>
+    public interface IAppHost : IAppConnection, IDialogService, INavigationService
+    {
+        void ExportBackup();
+
+        void ImportBackup();
 
         /// <summary>Applies UI-side settings (theme, startup entry, update check).</summary>
         void ApplyUserSettings(AppSettings settings);
@@ -44,27 +59,28 @@ namespace EverDefault.App
         void ApplySnapshot(RefreshSnapshot snapshot);
     }
 
+    /// <summary>One poll result. Built by the polling service and read by pages.</summary>
     public sealed class RefreshSnapshot
     {
-        public bool ServiceRunning;
+        public bool ServiceRunning { get; set; }
 
         /// <summary>True while the app is still waiting for a just-launched engine.</summary>
-        public bool ServiceStarting;
+        public bool ServiceStarting { get; set; }
 
-        public string StatusError;
+        public string StatusError { get; set; }
 
-        public ServiceStatus Status;
+        public ServiceStatus Status { get; set; }
 
-        public List<RuleRow> Rules;
+        public List<RuleRow> Rules { get; set; }
 
-        public bool RulesChanged;
+        public bool RulesChanged { get; set; }
 
-        public List<string> Conflicts;
+        public List<string> Conflicts { get; set; }
 
-        public List<Guid> ConflictingRuleIds;
+        public List<Guid> ConflictingRuleIds { get; set; }
 
-        public List<ActivityItem> Logs;
+        public List<ActivityItem> Logs { get; set; }
 
-        public bool LogsChanged;
+        public bool LogsChanged { get; set; }
     }
 }

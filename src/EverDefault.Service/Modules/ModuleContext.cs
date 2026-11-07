@@ -20,7 +20,13 @@ namespace EverDefault.Service.Modules
 
         public OsInfo Os { get; set; }
 
-        public UserScope UserScope { get; set; }
+        /// <summary>Read on demand so a reload can swap the scope without mutating shared state.</summary>
+        public Func<UserScope> GetUserScope { get; set; }
+
+        public UserScope UserScope
+        {
+            get { return GetUserScope != null ? GetUserScope() : null; }
+        }
 
         public Action<string> Trace { get; set; }
 

@@ -25,6 +25,7 @@ namespace EverDefault.Ipc
                 using (var pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.None))
                 {
                     pipe.Connect(timeoutMs);
+                    TrySetTimeouts(pipe, timeoutMs);
                     PipeFraming.Write(pipe, PipeFraming.Serialize(request));
 
                     var json = PipeFraming.Read(pipe);
@@ -68,6 +69,35 @@ namespace EverDefault.Ipc
         {
             var response = Send(IpcProtocol.CommandPing);
             return response.Success;
+        }
+
+        private static void TrySetTimeouts(System.IO.Stream stream, int timeoutMs)
+        {
+            if (timeoutMs <= 0)
+                return;
+
+            try
+            {
+                stream.ReadTimeout = timeoutMs;
+            }
+            catch (InvalidOperationException)
+            {
+                // Some pipe streams do not support timeouts; Connect already bounded the wait.
+            }
+            catch (System.IO.IOException)
+            {
+            }
+
+            try
+            {
+                stream.WriteTimeout = timeoutMs;
+            }
+            catch (InvalidOperationException)
+            {
+            }
+            catch (System.IO.IOException)
+            {
+            }
         }
     }
 }

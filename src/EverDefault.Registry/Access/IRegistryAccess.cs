@@ -21,7 +21,5 @@ namespace EverDefault.Registry.Access
 
         /// <summary>Enumerates subkey paths (canonical, starting at the hive) under a key.</summary>
         IReadOnlyList<string> EnumerateSubKeys(string fullKeyPath, bool recursive);
-
-        long GetKeyLastWriteTime(string fullKeyPath);
     }
 }

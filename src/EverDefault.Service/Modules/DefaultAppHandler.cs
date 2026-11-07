@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using EverDefault.Core.Engine;
 using EverDefault.Core.Model;
+using EverDefault.Registry;
 using EverDefault.Registry.Access;
 using EverDefault.Registry.UserChoice;
 
@@ -16,19 +17,17 @@ namespace EverDefault.Service.Modules
     /// </summary>
     public sealed class DefaultAppHandler : IRuleModuleHandler
     {
-        private const string FileExtsRelative =
-            @"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\";
+        private const string FileExtsRelative = RegistryPaths.FileExts + "\\";
 
-        private const string ClassesRelative = @"Software\Classes\";
+        private const string ClassesRelative = RegistryPaths.Classes + "\\";
 
-        private const string UrlAssocRelative =
-            @"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\";
+        private const string UrlAssocRelative = RegistryPaths.UrlAssociations + "\\";
 
-        private const string HkcuFileExts = @"HKEY_CURRENT_USER\" + FileExtsRelative;
+        private const string HkcuFileExts = RegistryPaths.HkcuFileExts + "\\";
 
-        private const string HkcuClasses = @"HKEY_CURRENT_USER\" + ClassesRelative;
+        private const string HkcuClasses = RegistryPaths.HkcuClasses + "\\";
 
-        private const string HkcuUrlAssoc = @"HKEY_CURRENT_USER\" + UrlAssocRelative;
+        private const string HkcuUrlAssoc = RegistryPaths.HkcuUrlAssociations + "\\";
 
         private readonly ModuleContext _ctx;
 
@@ -56,12 +55,12 @@ namespace EverDefault.Service.Modules
                 var ext = UserChoiceManager.NormalizeExtension(extension);
                 var fileExts = HkcuFileExts + ext;
 
-                foreach (var expanded in _ctx.UserScope.ExpandCurrentUser(fileExts))
+                foreach (var expanded in UserPathExpander.Expand(_ctx.UserScope, fileExts))
                     yield return new WatchRegistration { KeyPath = expanded, Recursive = true };
 
                 if (app.ManageFileAssociation)
                 {
-                    foreach (var expanded in _ctx.UserScope.ExpandCurrentUser(HkcuClasses + ext))
+                    foreach (var expanded in UserPathExpander.Expand(_ctx.UserScope, HkcuClasses + ext))
                         yield return new WatchRegistration { KeyPath = expanded, Recursive = true };
                 }
             }
@@ -72,7 +71,7 @@ namespace EverDefault.Service.Modules
                 if (protocol == null)
                     continue;
 
-                foreach (var expanded in _ctx.UserScope.ExpandCurrentUser(HkcuUrlAssoc + protocol))
+                foreach (var expanded in UserPathExpander.Expand(_ctx.UserScope, HkcuUrlAssoc + protocol))
                     yield return new WatchRegistration { KeyPath = expanded, Recursive = true };
             }
         }
@@ -82,19 +81,20 @@ namespace EverDefault.Service.Modules
             // Desired state is rule.ProgId, so no baseline is required.
         }
 
-        public void Handle(RuleBase rule, ChangeOrigin origin)
+        public RuleRunOutcome Handle(RuleBase rule, ChangeOrigin origin)
         {
             var app = rule as DefaultAppRule;
             if (app == null || (!app.HasDesiredProgId() && !app.HasDesiredProtocolProgId()))
-                return;
+                return RuleRunOutcome.Ok();
 
             if (_ctx.Settings != null && !_ctx.Settings.MonitoringEnabled)
-                return;
+                return RuleRunOutcome.Ok();
 
             var scope = _ctx.UserScope;
             if (scope == null)
-                return;
+                return RuleRunOutcome.Failed("用户范围未就绪");
 
+            var failed = false;
             foreach (var sid in scope.Sids)
             {
                 using (var hive = scope.OpenHive(sid, true))
@@ -107,19 +107,26 @@ namespace EverDefault.Service.Modules
 
                     var userPrefix = @"HKEY_USERS\" + sid + @"\";
 
-                    if (app.HasDesiredProgId())
-                        EnforceExtensions(rule, app, hive, sid, userPrefix, origin);
+                    if (app.HasDesiredProgId()
+                        && !EnforceExtensions(rule, app, hive, sid, userPrefix, origin))
+                        failed = true;
 
-                    if (app.HasDesiredProtocolProgId())
-                        EnforceProtocols(rule, app, hive, sid, userPrefix, origin);
+                    if (app.HasDesiredProtocolProgId()
+                        && !EnforceProtocols(rule, app, hive, sid, userPrefix, origin))
+                        failed = true;
                 }
             }
+
+            return failed
+                ? RuleRunOutcome.Failed("部分默认应用未能还原")
+                : RuleRunOutcome.Ok();
         }
 
-        private void EnforceExtensions(
+        private bool EnforceExtensions(
             RuleBase rule, DefaultAppRule app, Microsoft.Win32.RegistryKey hive,
             string sid, string userPrefix, ChangeOrigin origin)
         {
+            var ok = true;
             var manager = new UserChoiceManager(hive, sid);
             foreach (var rawExtension in app.Extensions)
             {
@@ -129,35 +136,42 @@ namespace EverDefault.Service.Modules
 
                 var ext = UserChoiceManager.NormalizeExtension(rawExtension);
 
-                EnforceUserChoice(rule, manager, sid, ext, progId,
-                    userPrefix + FileExtsRelative + ext, origin);
+                if (!EnforceUserChoice(rule, manager, sid, ext, progId,
+                        userPrefix + FileExtsRelative + ext, origin))
+                    ok = false;
 
-                if (app.ManageOpenWith)
-                    EnsureProgIdValue(rule, progId,
+                if (app.ManageOpenWith
+                    && !EnsureProgIdValue(rule, progId,
                         userPrefix + FileExtsRelative + ext + @"\OpenWithProgids",
-                        "打开方式", origin);
+                        "打开方式", origin))
+                    ok = false;
 
                 if (app.ManageFileAssociation)
                 {
-                    EnsureProgIdValue(rule, progId,
-                        userPrefix + ClassesRelative + ext + @"\OpenWithProgids",
-                        "文件关联(OpenWithProgids)", origin);
+                    if (!EnsureProgIdValue(rule, progId,
+                            userPrefix + ClassesRelative + ext + @"\OpenWithProgids",
+                            "文件关联(OpenWithProgids)", origin))
+                        ok = false;
 
-                    EnsureDefaultValue(rule, progId,
-                        userPrefix + ClassesRelative + ext,
-                        "文件关联(默认值)", origin);
+                    if (!EnsureDefaultValue(rule, progId,
+                            userPrefix + ClassesRelative + ext,
+                            "文件关联(默认值)", origin))
+                        ok = false;
                 }
             }
+
+            return ok;
         }
 
-        private void EnforceProtocols(
+        private bool EnforceProtocols(
             RuleBase rule, DefaultAppRule app, Microsoft.Win32.RegistryKey hive,
             string sid, string userPrefix, ChangeOrigin origin)
         {
             var progId = app.ResolveProtocolProgId();
             if (string.IsNullOrEmpty(progId))
-                return;
+                return true;
 
+            var ok = true;
             var manager = new UserChoiceManager(hive, sid, UserChoiceKind.UrlProtocol);
 
             foreach (var rawProtocol in app.Protocols)
@@ -166,12 +180,15 @@ namespace EverDefault.Service.Modules
                 if (protocol == null)
                     continue;
 
-                EnforceUserChoice(rule, manager, sid, protocol, progId,
-                    userPrefix + UrlAssocRelative + protocol, origin);
+                if (!EnforceUserChoice(rule, manager, sid, protocol, progId,
+                        userPrefix + UrlAssocRelative + protocol, origin))
+                    ok = false;
             }
+
+            return ok;
         }
 
-        private void EnforceUserChoice(
+        private bool EnforceUserChoice(
             RuleBase rule, UserChoiceManager manager,
             string sid, string extension, string progId, string logPath, ChangeOrigin origin)
         {
@@ -184,11 +201,11 @@ namespace EverDefault.Service.Modules
             {
                 _ctx.WriteLog(rule, logPath, "ProgId", null, progId, "Restore", "failed", origin,
                     "capture failed: " + ex.Message);
-                return;
+                return false;
             }
 
             if (current.Exists && string.Equals(current.ProgId, progId, StringComparison.OrdinalIgnoreCase))
-                return;
+                return true;
 
             try
             {
@@ -202,49 +219,55 @@ namespace EverDefault.Service.Modules
                 _ctx.WriteLog(rule, logPath, "ProgId", current.ProgId, progId, "Restore",
                     result.Success ? "restored" : "failed", origin,
                     result.Success ? "默认应用已还原" : result.Error);
+                return result.Success;
             }
             catch (Exception ex)
             {
                 _ctx.WriteLog(rule, logPath, "ProgId", current.ProgId, progId, "Restore", "failed",
                     origin, ex.Message);
                 _ctx.WriteTrace("default app restore failed: " + ex.Message);
+                return false;
             }
         }
 
-        private void EnsureProgIdValue(RuleBase rule, string progId, string keyPath, string label, ChangeOrigin origin)
+        private bool EnsureProgIdValue(RuleBase rule, string progId, string keyPath, string label, ChangeOrigin origin)
         {
             try
             {
                 var existing = _ctx.Registry.ReadValue(keyPath, progId);
                 if (existing.Exists)
-                    return;
+                    return true;
 
                 _ctx.Registry.WriteValue(keyPath, progId, "String", string.Empty);
                 _ctx.WriteLog(rule, keyPath, progId, null, string.Empty, "Restore", "restored", origin, label + " 已补回");
+                return true;
             }
             catch (Exception ex)
             {
                 _ctx.WriteLog(rule, keyPath, progId, null, string.Empty, "Restore", "failed", origin,
                     label + ": " + ex.Message);
+                return false;
             }
         }
 
-        private void EnsureDefaultValue(RuleBase rule, string progId, string keyPath, string label, ChangeOrigin origin)
+        private bool EnsureDefaultValue(RuleBase rule, string progId, string keyPath, string label, ChangeOrigin origin)
         {
             try
             {
                 var existing = _ctx.Registry.ReadValue(keyPath, string.Empty);
                 if (existing.Exists && string.Equals(existing.Data, progId, StringComparison.OrdinalIgnoreCase))
-                    return;
+                    return true;
 
                 _ctx.Registry.WriteValue(keyPath, string.Empty, "String", progId);
                 _ctx.WriteLog(rule, keyPath, "(默认)", existing.Exists ? existing.Data : null, progId,
                     "Restore", "restored", origin, label + " 已写回");
+                return true;
             }
             catch (Exception ex)
             {
                 _ctx.WriteLog(rule, keyPath, "(默认)", null, progId, "Restore", "failed", origin,
                     label + ": " + ex.Message);
+                return false;
             }
         }
     }

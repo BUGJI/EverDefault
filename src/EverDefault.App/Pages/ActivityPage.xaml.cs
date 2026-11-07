@@ -148,10 +148,10 @@ namespace EverDefault.App
             if (query.Length > 0)
             {
                 filtered = filtered.Where(i =>
-                    Contains(i.Title, query)
-                    || Contains(i.Detail, query)
-                    || Contains(i.RuleName, query)
-                    || Contains(i.RawDetail, query));
+                    SearchText.Matches(i.Title, query)
+                    || SearchText.Matches(i.Detail, query)
+                    || SearchText.Matches(i.RuleName, query)
+                    || SearchText.Matches(i.RawDetail, query));
             }
 
             var list = filtered.ToList();
@@ -162,12 +162,6 @@ namespace EverDefault.App
                     ? "还没有活动。保护生效后，这里会显示每一次拦截。"
                     : "没有匹配的活动记录，试试其他关键词或筛选条件。")
                 : string.Empty;
-        }
-
-        private static bool Contains(string value, string query)
-        {
-            return !string.IsNullOrEmpty(value)
-                   && value.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private async void OnAdjust(object sender, RoutedEventArgs e)

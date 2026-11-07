@@ -2,6 +2,9 @@
   <Folder Name="/poc/">
     <Project Path="poc/EverDefault.Poc.UserChoice/EverDefault.Poc.UserChoice.csproj" />
   </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/EverDefault.Tests/EverDefault.Tests.csproj" />
+  </Folder>
   <Folder Name="/src/">
     <Project Path="src/EverDefault.App/EverDefault.App.csproj" />
     <Project Path="src/EverDefault.Core/EverDefault.Core.csproj" />

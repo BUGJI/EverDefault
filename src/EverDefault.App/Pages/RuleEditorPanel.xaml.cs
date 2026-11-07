@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Threading;
+using EverDefault.App.Services;
 using EverDefault.Core.Model;
 
 namespace EverDefault.App
@@ -685,21 +686,10 @@ namespace EverDefault.App
 
         private DefaultAppRule BuildDefaultApp()
         {
-            var extensions = new List<string>();
-            foreach (var raw in SplitList(ExtensionsBox.Text, true))
-            {
-                var ext = DefaultAppRule.NormalizeExtension(raw);
-                if (ext != null && !extensions.Contains(ext, StringComparer.OrdinalIgnoreCase))
-                    extensions.Add(ext);
-            }
-
-            var protocols = new List<string>();
-            foreach (var raw in SplitList(ProtocolsBox.Text, true))
-            {
-                var protocol = DefaultAppRule.NormalizeProtocol(raw);
-                if (protocol != null && !protocols.Contains(protocol, StringComparer.OrdinalIgnoreCase))
-                    protocols.Add(protocol);
-            }
+            var extensions = DefaultAppRuleFactory.NormalizeExtensions(
+                SplitList(ExtensionsBox.Text, true));
+            var protocols = DefaultAppRuleFactory.NormalizeProtocols(
+                SplitList(ProtocolsBox.Text, true));
 
             var protocolProgId = Blank(ProtocolProgIdBox.Text);
 
@@ -708,12 +698,13 @@ namespace EverDefault.App
 
             var progId = Blank(ProgIdBox.Text);
 
+            var normalizedMap = DefaultAppRuleFactory.NormalizeProgIdMap(_progIdMap);
             var progIdMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var ext in extensions)
             {
                 string mapped;
-                if (_progIdMap != null && _progIdMap.TryGetValue(ext, out mapped) && !string.IsNullOrWhiteSpace(mapped))
-                    progIdMap[ext] = mapped.Trim();
+                if (normalizedMap.TryGetValue(ext, out mapped))
+                    progIdMap[ext] = mapped;
             }
 
             if (extensions.Count > 0)
@@ -734,18 +725,17 @@ namespace EverDefault.App
             if (protocols.Count > 0 && protocolProgId == null)
                 throw new InvalidOperationException("已填写 URL 协议，请同时填写“协议 ProgId”（在“高级：手动指定 ProgId”中）。");
 
-            return new DefaultAppRule
-            {
-                AppName = Blank(AppNameBox.Text),
-                AppPath = _appPath,
-                Extensions = extensions,
-                Protocols = protocols,
-                ProgId = progId,
-                ProtocolProgId = protocolProgId,
-                ProgIdMap = progIdMap,
-                ManageOpenWith = OpenWithBox.IsChecked == true,
-                ManageFileAssociation = FileAssocBox.IsChecked == true
-            };
+            return DefaultAppRuleFactory.Create(
+                null,
+                AppNameBox.Text,
+                _appPath,
+                extensions,
+                protocols,
+                progId,
+                protocolProgId,
+                progIdMap,
+                OpenWithBox.IsChecked == true,
+                FileAssocBox.IsChecked == true);
         }
 
         private void UpdateAppMapHint()

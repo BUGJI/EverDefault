@@ -8,6 +8,9 @@ namespace EverDefault.Ipc
     /// <summary>Length-prefixed (Int32 LE) UTF-8 JSON framing for pipe streams.</summary>
     internal static class PipeFraming
     {
+        /// <summary>Upper bound for one message; guards against a corrupt or hostile header.</summary>
+        public const int MaxFrameLength = 16 * 1024 * 1024;
+
         private static readonly JsonSerializerSettings Settings = new JsonSerializerSettings
         {
             NullValueHandling = NullValueHandling.Ignore
@@ -26,6 +29,9 @@ namespace EverDefault.Ipc
         public static void Write(Stream stream, string json)
         {
             var payload = Encoding.UTF8.GetBytes(json ?? string.Empty);
+            if (payload.Length > MaxFrameLength)
+                throw new InvalidDataException("frame too large: " + payload.Length);
+
             var length = BitConverter.GetBytes(payload.Length);
             stream.Write(length, 0, 4);
             stream.Write(payload, 0, payload.Length);
@@ -34,19 +40,23 @@ namespace EverDefault.Ipc
 
         public static string Read(Stream stream)
         {
-            var header = ReadExactly(stream, 4);
+            var header = ReadExactly(stream, 4, true);
             if (header == null)
                 return null;
 
             var length = BitConverter.ToInt32(header, 0);
-            if (length <= 0)
+            if (length < 0)
+                throw new InvalidDataException("negative frame length: " + length);
+            if (length == 0)
                 return string.Empty;
+            if (length > MaxFrameLength)
+                throw new InvalidDataException("frame too large: " + length);
 
-            var payload = ReadExactly(stream, length);
-            return payload == null ? null : Encoding.UTF8.GetString(payload);
+            var payload = ReadExactly(stream, length, false);
+            return Encoding.UTF8.GetString(payload);
         }
 
-        private static byte[] ReadExactly(Stream stream, int count)
+        private static byte[] ReadExactly(Stream stream, int count, bool allowEofAtStart)
         {
             var buffer = new byte[count];
             var offset = 0;
@@ -55,7 +65,13 @@ namespace EverDefault.Ipc
             {
                 var read = stream.Read(buffer, offset, count - offset);
                 if (read <= 0)
-                    return offset == 0 ? null : buffer;
+                {
+                    if (offset == 0 && allowEofAtStart)
+                        return null;
+
+                    throw new EndOfStreamException("pipe closed mid-frame");
+                }
+
                 offset += read;
             }
 

@@ -81,9 +81,20 @@ namespace EverDefault.Persistence
                 if (entry.Utc == default(DateTime))
                     entry.Utc = DateTime.UtcNow;
 
-                AppendLine(entry);
-                _lastId = id;
+                // Add to memory first so a failed disk write cannot leave the cache behind
+                // the file; roll it back if the append fails.
                 list.Add(entry);
+                try
+                {
+                    AppendLine(entry);
+                }
+                catch
+                {
+                    list.RemoveAt(list.Count - 1);
+                    throw;
+                }
+
+                _lastId = id;
 
                 if (list.Count > HardMaxEntries + CompactionBatch)
                 {
@@ -187,7 +198,15 @@ namespace EverDefault.Persistence
                 }
                 catch (Exception)
                 {
-                    // The in-memory log is authoritative; a failed delete is retried on next trim.
+                    // The in-memory log is authoritative; truncate if the file cannot be removed.
+                    try
+                    {
+                        JsonFile.WriteAtomic(_path, string.Empty);
+                    }
+                    catch (Exception)
+                    {
+                        // Best effort; a stale file is superseded by the in-memory log.
+                    }
                 }
             }
         }
@@ -349,22 +368,11 @@ namespace EverDefault.Persistence
         {
             CloseWriter();
 
-            var directory = Path.GetDirectoryName(_path);
-            if (!string.IsNullOrEmpty(directory))
-                Directory.CreateDirectory(directory);
+            var lines = new List<string>(list.Count);
+            foreach (var entry in list)
+                lines.Add(JsonConvert.SerializeObject(entry, Formatting.None, LineSettings));
 
-            var temp = _path + ".tmp";
-            using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
-            using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))
-            {
-                foreach (var entry in list)
-                    writer.WriteLine(JsonConvert.SerializeObject(entry, Formatting.None, LineSettings));
-            }
-
-            if (File.Exists(_path))
-                File.Replace(temp, _path, null);
-            else
-                File.Move(temp, _path);
+            JsonFile.WriteLinesAtomic(_path, lines);
         }
     }
 }

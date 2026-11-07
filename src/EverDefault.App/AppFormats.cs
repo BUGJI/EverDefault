@@ -118,6 +118,35 @@ namespace EverDefault.App
             return list;
         }
 
+        public static string ResolveApplicationProgId(string exeName, string exePath)
+        {
+            var name = ApplicationKeyName(exeName, exePath);
+            if (name == null)
+                return null;
+
+            try
+            {
+                using (var appKey = Win32Registry.ClassesRoot.OpenSubKey(@"Applications\" + name))
+                {
+                    if (appKey == null)
+                        return null;
+
+                    using (var command = appKey.OpenSubKey(@"shell\open\command"))
+                    {
+                        var value = command == null ? null : command.GetValue(null) as string;
+                        if (string.IsNullOrWhiteSpace(value))
+                            return null;
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+
+            return @"Applications\" + name;
+        }
+
         /// <summary>
         /// Returns the extensions the application can open, grouped by ProgId. Used to
         /// resolve the per-extension ProgId when building a grouped default-app rule.
@@ -151,18 +180,18 @@ namespace EverDefault.App
                 {
                     using (var extKey = root.OpenSubKey(subKey))
                     {
-                        if (extKey == null)
-                            continue;
-
-                        defaultProgId = extKey.GetValue(null) as string;
-                        using (var openWith = extKey.OpenSubKey("OpenWithProgids"))
+                        if (extKey != null)
                         {
-                            if (openWith != null)
+                            defaultProgId = extKey.GetValue(null) as string;
+                            using (var openWith = extKey.OpenSubKey("OpenWithProgids"))
                             {
-                                foreach (var name in openWith.GetValueNames())
+                                if (openWith != null)
                                 {
-                                    if (!string.IsNullOrEmpty(name) && name[0] != '.')
-                                        candidates.Add(name);
+                                    foreach (var name in openWith.GetValueNames())
+                                    {
+                                        if (!string.IsNullOrEmpty(name) && name[0] != '.')
+                                            candidates.Add(name);
+                                    }
                                 }
                             }
                         }
@@ -170,8 +199,9 @@ namespace EverDefault.App
                 }
                 catch (Exception)
                 {
-                    continue;
                 }
+
+                AddExplorerCandidates(subKey, target, candidates);
 
                 string chosen = null;
                 if (!string.IsNullOrEmpty(defaultProgId) && MatchesExe(root, defaultProgId, target, exeCache))
@@ -194,7 +224,106 @@ namespace EverDefault.App
                     Add(groups, order, chosen, subKey.ToLowerInvariant());
             }
 
+            AddSupportedTypes(root, exeName, exePath, groups, order);
+
             return order.Select(progId => groups[progId]).ToList();
+        }
+
+        private static void AddExplorerCandidates(string extension, string target, List<string> candidates)
+        {
+            if (string.IsNullOrEmpty(extension) || string.IsNullOrEmpty(target))
+                return;
+
+            var basePath = @"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\" + extension;
+            try
+            {
+                using (var extKey = Win32Registry.CurrentUser.OpenSubKey(basePath))
+                {
+                    if (extKey == null)
+                        return;
+
+                    using (var choice = extKey.OpenSubKey("UserChoice"))
+                    {
+                        var progId = choice == null ? null : choice.GetValue("ProgId") as string;
+                        if (!string.IsNullOrWhiteSpace(progId))
+                            candidates.Add(progId.Trim());
+                    }
+
+                    using (var openWith = extKey.OpenSubKey("OpenWithProgids"))
+                    {
+                        if (openWith != null)
+                        {
+                            foreach (var name in openWith.GetValueNames())
+                            {
+                                if (!string.IsNullOrEmpty(name) && name[0] != '.')
+                                    candidates.Add(name);
+                            }
+                        }
+                    }
+
+                    using (var openWithList = extKey.OpenSubKey("OpenWithList"))
+                    {
+                        if (openWithList != null)
+                        {
+                            foreach (var valueName in openWithList.GetValueNames())
+                            {
+                                if (string.Equals(valueName, "MRUList", StringComparison.OrdinalIgnoreCase))
+                                    continue;
+
+                                var exe = openWithList.GetValue(valueName) as string;
+                                if (string.IsNullOrWhiteSpace(exe))
+                                    continue;
+
+                                var fileName = FileName(exe.Trim().Trim('"'));
+                                if (!string.IsNullOrEmpty(fileName)
+                                    && string.Equals(fileName, FileName(target), StringComparison.OrdinalIgnoreCase))
+                                    candidates.Add(@"Applications\" + fileName);
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        private static void AddSupportedTypes(
+            RegistryKey root, string exeName, string exePath,
+            Dictionary<string, FormatGroup> groups, List<string> order)
+        {
+            var progId = ResolveApplicationProgId(exeName, exePath);
+            if (progId == null)
+                return;
+
+            const string prefix = @"Applications\";
+            var name = progId.Substring(prefix.Length);
+            var claimed = new HashSet<string>(
+                groups.Values.SelectMany(g => g.Extensions), StringComparer.OrdinalIgnoreCase);
+
+            try
+            {
+                using (var supported = root.OpenSubKey(prefix + name + @"\SupportedTypes"))
+                {
+                    if (supported == null)
+                        return;
+
+                    foreach (var value in supported.GetValueNames())
+                    {
+                        if (string.IsNullOrEmpty(value) || value[0] != '.')
+                            continue;
+
+                        var ext = value.ToLowerInvariant();
+                        if (!claimed.Add(ext))
+                            continue;
+
+                        Add(groups, order, progId, ext);
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
         }
 
         private static void Add(Dictionary<string, FormatGroup> groups, List<string> order, string progId, string extension)
@@ -332,6 +461,19 @@ namespace EverDefault.App
             }
 
             return text.TrimEnd('\\');
+        }
+
+        private static string ApplicationKeyName(string exeName, string exePath)
+        {
+            var name = string.IsNullOrWhiteSpace(exeName) ? FileName(exePath) : exeName;
+            if (string.IsNullOrWhiteSpace(name))
+                return null;
+
+            name = FileName(name.Trim().Trim('"'));
+            if (string.IsNullOrWhiteSpace(name))
+                return null;
+
+            return name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? name : name + ".exe";
         }
 
         private static string FileName(string path)

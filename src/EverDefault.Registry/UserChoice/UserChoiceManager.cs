@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using EverDefault.Core.Model;
 using EverDefault.Registry.Native;
 using Microsoft.Win32;
 using Win32Registry = Microsoft.Win32.Registry;
@@ -31,11 +32,9 @@ namespace EverDefault.Registry.UserChoice
     /// </summary>
     public sealed class UserChoiceManager
     {
-        private const string FileExtsBase =
-            @"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts";
+        private const string FileExtsBase = RegistryPaths.FileExts;
 
-        private const string UrlAssociationsBase =
-            @"Software\Microsoft\Windows\Shell\Associations\UrlAssociations";
+        private const string UrlAssociationsBase = RegistryPaths.UrlAssociations;
 
         private readonly RegistryKey _hive;
         private readonly string _userSid;
@@ -87,11 +86,8 @@ namespace EverDefault.Registry.UserChoice
         /// <summary>Normalizes a URL protocol to lower-case, dot-free form ("http").</summary>
         public static string NormalizeProtocol(string protocol)
         {
-            if (string.IsNullOrWhiteSpace(protocol))
-                throw new ArgumentException("protocol is required", nameof(protocol));
-
-            var value = protocol.Trim().TrimEnd(':').Trim().ToLowerInvariant();
-            if (value.Length == 0)
+            var value = DefaultAppRule.NormalizeProtocol(protocol);
+            if (value == null)
                 throw new ArgumentException("protocol is required", nameof(protocol));
 
             return value;
@@ -99,14 +95,11 @@ namespace EverDefault.Registry.UserChoice
 
         public static string NormalizeExtension(string extension)
         {
-            if (string.IsNullOrWhiteSpace(extension))
+            var value = DefaultAppRule.NormalizeExtension(extension);
+            if (value == null)
                 throw new ArgumentException("extension is required", nameof(extension));
 
-            extension = extension.Trim();
-            if (extension[0] != '.')
-                extension = "." + extension;
-
-            return extension;
+            return value;
         }
 
         public string GetExtensionKeyPath(string extension)
@@ -135,7 +128,7 @@ namespace EverDefault.Registry.UserChoice
                     };
                 }
 
-                long lastWriteTime = ReadLastWriteTime(key);
+                long lastWriteTime = UserChoiceKeyMetadata.ReadLastWriteTime(key);
 
                 return new UserChoiceSnapshot
                 {
@@ -147,24 +140,6 @@ namespace EverDefault.Registry.UserChoice
                     CapturedUtc = DateTime.UtcNow
                 };
             }
-        }
-
-        public static long ReadLastWriteTime(RegistryKey key)
-        {
-            if (key == null) throw new ArgumentNullException(nameof(key));
-
-            long lastWriteTime;
-            int rc = NativeMethods.RegQueryInfoKey(
-                key.Handle,
-                IntPtr.Zero, IntPtr.Zero, IntPtr.Zero,
-                IntPtr.Zero, IntPtr.Zero, IntPtr.Zero,
-                IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero,
-                out lastWriteTime);
-
-            if (rc != NativeMethods.ERROR_SUCCESS)
-                throw new Win32Exception(rc, "RegQueryInfoKey failed");
-
-            return lastWriteTime;
         }
 
         /// <summary>
@@ -193,7 +168,7 @@ namespace EverDefault.Registry.UserChoice
                 }
                 catch (UnauthorizedAccessException)
                 {
-                    EnsureUserChoiceWritable(extKey);
+                    UserChoiceAcl.EnsureWritable(extKey, _userSid);
                     extKey.DeleteSubKeyTree("UserChoice", false);
                 }
 
@@ -213,14 +188,7 @@ namespace EverDefault.Registry.UserChoice
                 if (ucKey == null)
                     return false;
 
-                long ft = lastWriteTimeUtc;
-                int status = NativeMethods.NtSetInformationKey(
-                    ucKey.Handle,
-                    NativeMethods.KEY_WRITE_TIME_INFORMATION,
-                    ref ft,
-                    sizeof(long));
-
-                return status == 0;
+                return UserChoiceKeyMetadata.SetLastWriteTime(ucKey, lastWriteTimeUtc);
             }
         }
 
@@ -243,7 +211,7 @@ namespace EverDefault.Registry.UserChoice
                 if (extKey == null)
                     return RestoreResult.Create(false, false, "could not create extension key: " + extPath);
 
-                EnsureUserChoiceWritable(extKey);
+                UserChoiceAcl.EnsureWritable(extKey, _userSid);
 
                 try
                 {
@@ -269,7 +237,7 @@ namespace EverDefault.Registry.UserChoice
                 catch (UnauthorizedAccessException)
                 {
                     // Safety net: a freshly created key should never be denied, but repair and retry.
-                    EnsureUserChoiceWritable(extKey);
+                UserChoiceAcl.EnsureWritable(extKey, _userSid);
                     using (var ucKey = extKey.OpenSubKey("UserChoice", RegistryKeyPermissionCheck.ReadWriteSubTree))
                     {
                         if (ucKey == null)
@@ -293,15 +261,8 @@ namespace EverDefault.Registry.UserChoice
                 if (ucKey == null)
                     return RestoreResult.Create(true, false, "values restored but could not reopen key to set write time");
 
-                long ft = snapshot.LastWriteTimeUtc;
-                int status = NativeMethods.NtSetInformationKey(
-                    ucKey.Handle,
-                    NativeMethods.KEY_WRITE_TIME_INFORMATION,
-                    ref ft,
-                    sizeof(long));
-
-                if (status != 0)
-                    return RestoreResult.Create(true, false, "NtSetInformationKey failed, NTSTATUS=0x" + status.ToString("X8"));
+                if (!UserChoiceKeyMetadata.SetLastWriteTime(ucKey, snapshot.LastWriteTimeUtc))
+                    return RestoreResult.Create(true, false, "NtSetInformationKey failed");
 
                 return RestoreResult.Create(true, true, null);
             }
@@ -353,60 +314,5 @@ namespace EverDefault.Registry.UserChoice
             return snapshot.Exists ? snapshot.ProgId : null;
         }
 
-        /// <summary>
-        /// Removes the Windows-imposed DENY ace from the protected UserChoice key and
-        /// grants the current user full control, taking ownership if required.
-        /// Must be called before deleting or rewriting an existing, protected key.
-        /// </summary>
-        private void EnsureUserChoiceWritable(RegistryKey extKey)
-        {
-            using (var probe = extKey.OpenSubKey("UserChoice", false))
-            {
-                if (probe == null)
-                    return; // nothing exists yet; a new key inherits normal rights
-            }
-
-            var user = WindowsIdentity.GetCurrent().User;
-
-            using (var ucKey = extKey.OpenSubKey(
-                "UserChoice",
-                RegistryKeyPermissionCheck.ReadWriteSubTree,
-                RegistryRights.TakeOwnership | RegistryRights.ChangePermissions | RegistryRights.ReadPermissions))
-            {
-                if (ucKey == null)
-                    throw new UnauthorizedAccessException("Cannot open UserChoice to repair its ACL.");
-
-                var security = ucKey.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
-                security.SetOwner(user);
-
-                var denyRules = new List<RegistryAccessRule>();
-                foreach (RegistryAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
-                {
-                    if (rule.AccessControlType == AccessControlType.Deny)
-                        denyRules.Add(rule);
-                }
-
-                foreach (var rule in denyRules)
-                    security.RemoveAccessRule(rule);
-
-                security.AddAccessRule(new RegistryAccessRule(user, RegistryRights.FullControl, AccessControlType.Allow));
-
-                if (!string.IsNullOrEmpty(_userSid))
-                {
-                    try
-                    {
-                        var actualUser = new SecurityIdentifier(_userSid);
-                        security.AddAccessRule(new RegistryAccessRule(
-                            actualUser, RegistryRights.FullControl, AccessControlType.Allow));
-                    }
-                    catch (Exception)
-                    {
-                        // Non-fatal: the caller still has access, the user may not.
-                    }
-                }
-
-                ucKey.SetAccessControl(security);
-            }
-        }
     }
 }

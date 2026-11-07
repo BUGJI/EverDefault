@@ -4,6 +4,7 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using EverDefault.App.Services;
 using EverDefault.Core.Model;
 using EverDefault.Ipc;
 using EverDefault.Registry.Associations;
@@ -155,16 +156,7 @@ namespace EverDefault.App
             if (_snapshot == null || !_snapshot.ServiceRunning || _snapshot.Status == null)
                 return;
 
-            var status = _snapshot.Status;
-            var paused = status.PauseUntilUtc.HasValue && status.PauseUntilUtc.Value > DateTime.UtcNow;
-
-            IpcResponse response;
-            if (paused)
-                response = await _host.SendAsync(IpcProtocol.CommandResumeAll);
-            else if (!status.MonitoringEnabled)
-                response = await _host.SendAsync(IpcProtocol.CommandSetMonitoring, true.ToString());
-            else
-                response = await _host.SendAsync(IpcProtocol.CommandPauseAll, 60);
+            var response = await ProtectionCommands.TogglePauseAsync(_host, _snapshot.Status);
 
             if (!response.Success)
                 _host.ShowWarning("操作失败：" + response.Error);
@@ -182,12 +174,8 @@ namespace EverDefault.App
             if (menu == null || !int.TryParse(menu.Tag as string, out minutes))
                 minutes = 60;
 
-            if (minutes > 0 && !_snapshot.Status.MonitoringEnabled)
-                await _host.SendAsync(IpcProtocol.CommandSetMonitoring, true.ToString());
-
-            var response = minutes > 0
-                ? await _host.SendAsync(IpcProtocol.CommandPauseAll, minutes)
-                : await _host.SendAsync(IpcProtocol.CommandResumeAll);
+            var response = await ProtectionCommands.PauseForAsync(
+                _host, minutes, _snapshot.Status.MonitoringEnabled);
 
             if (!response.Success)
                 _host.ShowWarning("操作失败：" + response.Error);

@@ -13,13 +13,4 @@ namespace EverDefault.Core.Engine
             return KeyPath + (Recursive ? " (subtree)" : string.Empty);
         }
     }
-
-    public sealed class RuleListResult
-    {
-        public List<Model.RuleBase> Rules { get; set; } = new List<Model.RuleBase>();
-
-        public List<string> Conflicts { get; set; } = new List<string>();
-
-        public List<System.Guid> ConflictingRuleIds { get; set; } = new List<System.Guid>();
-    }
 }

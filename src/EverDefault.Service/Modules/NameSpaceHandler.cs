@@ -35,15 +35,16 @@ namespace EverDefault.Service.Modules
             // Namespace rules are match-and-delete; no baseline is required.
         }
 
-        public void Handle(RuleBase rule, ChangeOrigin origin)
+        public RuleRunOutcome Handle(RuleBase rule, ChangeOrigin origin)
         {
             var ns = rule as NameSpaceRule;
             if (ns == null)
-                return;
+                return RuleRunOutcome.Ok();
 
             var roots = ResolveRoots(ns).ToList();
             var entries = NameSpaceScanner.Scan(_ctx.Registry, roots);
             var changed = false;
+            var failed = false;
 
             var matched = entries.Where(entry => Matches(ns, entry)).ToList();
             if (matched.Count > 0)
@@ -55,6 +56,7 @@ namespace EverDefault.Service.Modules
 
                 if (backup == null)
                 {
+                    failed = true;
                     foreach (var entry in matched)
                     {
                         _ctx.WriteLog(rule, entry.NameSpaceKeyPath, entry.DisplayName, entry.Guid, null,
@@ -81,6 +83,7 @@ namespace EverDefault.Service.Modules
                         }
                         catch (Exception ex)
                         {
+                            failed = true;
                             _ctx.WriteLog(rule, entry.NameSpaceKeyPath, entry.DisplayName, entry.Guid, null,
                                 "Delete", "failed", origin, ex.Message);
                             _ctx.WriteTrace("namespace delete failed: " + ex.Message);
@@ -100,6 +103,10 @@ namespace EverDefault.Service.Modules
                     _ctx.WriteTrace("SHChangeNotify failed: " + ex.Message);
                 }
             }
+
+            return failed
+                ? RuleRunOutcome.Failed("部分命名空间项目未能删除")
+                : RuleRunOutcome.Ok();
         }
 
         /// <summary>
@@ -118,18 +125,7 @@ namespace EverDefault.Service.Modules
 
             foreach (var candidate in raw)
             {
-                if (string.IsNullOrWhiteSpace(candidate))
-                    continue;
-
-                var root = candidate.Trim();
-                if (scope == null)
-                {
-                    if (seen.Add(root))
-                        yield return root;
-                    continue;
-                }
-
-                foreach (var expanded in scope.ExpandCurrentUser(root))
+                foreach (var expanded in UserPathExpander.Expand(scope, candidate))
                 {
                     if (seen.Add(expanded))
                         yield return expanded;

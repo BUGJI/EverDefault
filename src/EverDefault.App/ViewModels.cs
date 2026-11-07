@@ -7,7 +7,7 @@ using EverDefault.Registry.Apps;
 
 namespace EverDefault.App
 {
-    public sealed class RuleRow : INotifyPropertyChanged
+    public sealed class RuleRow : ObservableObject
     {
         private RuleBase _rule;
 
@@ -15,8 +15,6 @@ namespace EverDefault.App
         {
             _rule = rule;
         }
-
-        public event PropertyChangedEventHandler PropertyChanged;
 
         public RuleBase Rule
         {
@@ -41,9 +39,7 @@ namespace EverDefault.App
         public void Update(RuleBase rule)
         {
             _rule = rule;
-            var handler = PropertyChanged;
-            if (handler != null)
-                handler(this, new PropertyChangedEventArgs(string.Empty));
+            OnPropertyChanged(string.Empty);
         }
 
         public string Name

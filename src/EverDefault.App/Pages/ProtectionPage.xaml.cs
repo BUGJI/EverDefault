@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
+using EverDefault.App.Services;
 using EverDefault.Core.Model;
 using EverDefault.Ipc;
 
@@ -98,9 +99,9 @@ namespace EverDefault.App
         private static bool Matches(ProtectionItem item, string query, string tag)
         {
             if (query.Length > 0
-                && !Contains(item.Title, query)
-                && !Contains(item.Subtitle, query)
-                && !Contains(item.ModuleText, query))
+                && !SearchText.Matches(item.Title, query)
+                && !SearchText.Matches(item.Subtitle, query)
+                && !SearchText.Matches(item.ModuleText, query))
                 return false;
 
             if (tag == "active")
@@ -110,12 +111,6 @@ namespace EverDefault.App
             if (tag == "disabled")
                 return !item.Enabled;
             return true;
-        }
-
-        private static bool Contains(string value, string query)
-        {
-            return !string.IsNullOrEmpty(value)
-                   && value.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private async void OnProtectCurrent(object sender, RoutedEventArgs e)
@@ -256,17 +251,8 @@ namespace EverDefault.App
                 return;
 
             var until = DateTime.UtcNow.AddMinutes(minutes);
-            var rules = new List<RuleBase>();
-            foreach (var item in _allItems)
-            {
-                foreach (var rule in item.Rules)
-                {
-                    if (!rule.Enabled)
-                        continue;
-                    rule.PausedUntilUtc = until;
-                    rules.Add(rule);
-                }
-            }
+            var rules = ProtectionCommands.PauseRules(
+                _allItems.SelectMany(item => item.Rules), until);
 
             if (rules.Count == 0)
                 return;
@@ -276,17 +262,8 @@ namespace EverDefault.App
 
         private async void OnResumeAll(object sender, RoutedEventArgs e)
         {
-            var rules = new List<RuleBase>();
-            foreach (var item in _allItems)
-            {
-                foreach (var rule in item.Rules)
-                {
-                    if (!rule.PausedUntilUtc.HasValue)
-                        continue;
-                    rule.PausedUntilUtc = null;
-                    rules.Add(rule);
-                }
-            }
+            var rules = ProtectionCommands.ResumeRules(
+                _allItems.SelectMany(item => item.Rules));
 
             if (rules.Count == 0)
                 return;

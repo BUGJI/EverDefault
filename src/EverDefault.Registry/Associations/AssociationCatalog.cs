@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using EverDefault.Core.Model;
 using EverDefault.Registry.Apps;
 using Microsoft.Win32;
 using Win32Registry = Microsoft.Win32.Registry;
@@ -98,11 +99,9 @@ namespace EverDefault.Registry.Associations
     /// </summary>
     public static class AssociationCatalog
     {
-        private const string FileExtsBase =
-            @"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts";
+        private const string FileExtsBase = RegistryPaths.FileExts;
 
-        private const string UrlAssociationsBase =
-            @"Software\Microsoft\Windows\Shell\Associations\UrlAssociations";
+        private const string UrlAssociationsBase = RegistryPaths.UrlAssociations;
 
         private static readonly Dictionary<string, AppDisplayInfo> Cache =
             new Dictionary<string, AppDisplayInfo>(StringComparer.OrdinalIgnoreCase);
@@ -232,23 +231,12 @@ namespace EverDefault.Registry.Associations
 
         public static string NormalizeExtension(string extension)
         {
-            if (string.IsNullOrWhiteSpace(extension))
-                return null;
-
-            var value = extension.Trim().ToLowerInvariant();
-            if (value.Length == 0)
-                return null;
-
-            return value[0] == '.' ? value : "." + value;
+            return DefaultAppRule.NormalizeExtension(extension);
         }
 
         public static string NormalizeProtocol(string protocol)
         {
-            if (string.IsNullOrWhiteSpace(protocol))
-                return null;
-
-            var value = protocol.Trim().TrimEnd(':').Trim().ToLowerInvariant();
-            return value.Length == 0 ? null : value;
+            return DefaultAppRule.NormalizeProtocol(protocol);
         }
 
         private static void ReadRoot(string basePath, AssociationKind kind, List<AssociationEntry> output)

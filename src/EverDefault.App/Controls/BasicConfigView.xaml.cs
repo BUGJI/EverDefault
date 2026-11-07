@@ -6,13 +6,14 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
+using EverDefault.App.Services;
 using EverDefault.Core.Model;
 using EverDefault.Ipc;
 using EverDefault.Registry.Associations;
 
 namespace EverDefault.App
 {
-    public sealed class ExtensionOption : INotifyPropertyChanged
+    public sealed class ExtensionOption : ObservableObject
     {
         private bool _selected;
 
@@ -39,26 +40,11 @@ namespace EverDefault.App
         public bool IsSelected
         {
             get { return _selected; }
-            set
-            {
-                if (_selected == value)
-                    return;
-                _selected = value;
-                OnPropertyChanged("IsSelected");
-            }
-        }
-
-        public event PropertyChangedEventHandler PropertyChanged;
-
-        private void OnPropertyChanged(string name)
-        {
-            var handler = PropertyChanged;
-            if (handler != null)
-                handler(this, new PropertyChangedEventArgs(name));
+            set { Set(ref _selected, value); }
         }
     }
 
-    public sealed class NameSpaceOption : INotifyPropertyChanged
+    public sealed class NameSpaceOption : ObservableObject
     {
         private bool _selected;
 
@@ -131,20 +117,8 @@ namespace EverDefault.App
                 if (value && !CanRemove)
                     value = false;
 
-                if (_selected == value)
-                    return;
-                _selected = value;
-                OnPropertyChanged("IsSelected");
+                Set(ref _selected, value);
             }
-        }
-
-        public event PropertyChangedEventHandler PropertyChanged;
-
-        private void OnPropertyChanged(string name)
-        {
-            var handler = PropertyChanged;
-            if (handler != null)
-                handler(this, new PropertyChangedEventArgs(name));
         }
     }
 
@@ -352,8 +326,8 @@ namespace EverDefault.App
         private List<RuleBase> BuildDefaultApp(out string error)
         {
             error = null;
-            var extensions = SelectedExtensions();
-            var protocols = SelectedProtocols();
+            var extensions = DefaultAppRuleFactory.NormalizeExtensions(SelectedExtensions());
+            var protocols = DefaultAppRuleFactory.NormalizeProtocols(SelectedProtocols());
 
             if (extensions.Count == 0 && protocols.Count == 0)
             {
@@ -389,27 +363,45 @@ namespace EverDefault.App
                 return null;
             }
 
-            var supported = extensions.Where(e => _appProgIdMap.ContainsKey(e)).ToList();
-            if (supported.Count == 0)
+            var supported = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var missing = new List<string>();
+            var fallbackProgId = AppFormats.ResolveApplicationProgId(app.ExeName, app.ExePath);
+
+            foreach (var ext in extensions)
             {
-                error = "这个程序没有为所选文件类型注册打开方式，请先点“扫描支持的格式”。";
+                string progId;
+                if (_appProgIdMap.TryGetValue(ext, out progId) && !string.IsNullOrWhiteSpace(progId))
+                {
+                    supported[ext] = progId;
+                }
+                else if (!string.IsNullOrWhiteSpace(fallbackProgId))
+                {
+                    supported[ext] = fallbackProgId;
+                }
+                else
+                {
+                    missing.Add(ext);
+                }
+            }
+
+            if (missing.Count > 0)
+            {
+                error = "无法确定以下文件类型的打开方式：" + string.Join(", ", missing)
+                        + "。可点“扫描支持的格式”重试，或到“高级配置”手动填写 ProgId。";
                 return null;
             }
 
-            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var ext in supported)
-                map[ext] = _appProgIdMap[ext];
-
-            var specificRule = new DefaultAppRule
-            {
-                Name = RuleNaming.ForDefaultApp(supported, null, app.DisplayName),
-                AppName = app.DisplayName,
-                AppPath = app.ExePath,
-                Extensions = supported,
-                ProgIdMap = map,
-                ManageOpenWith = true,
-                ManageFileAssociation = true
-            };
+            var specificRule = DefaultAppRuleFactory.Create(
+                null,
+                app.DisplayName,
+                app.ExePath,
+                extensions,
+                null,
+                null,
+                null,
+                supported,
+                true,
+                true);
 
             ApplyDefaults(specificRule);
             return new List<RuleBase> { specificRule };
@@ -544,9 +536,20 @@ namespace EverDefault.App
                 var groups = await AppScanner.ScanAsync(app);
                 _appProgIdMap = AppFormats.FlattenByExtension(groups);
                 _scannedApp = app;
-                AppStatusText.Text = _appProgIdMap.Count == 0
-                    ? "没有找到这个应用注册的文件类型。"
-                    : "已找到 " + _appProgIdMap.Count + " 种文件类型。勾选后保存。";
+                var fallbackProgId = AppFormats.ResolveApplicationProgId(app.ExeName, app.ExePath);
+                if (_appProgIdMap.Count == 0)
+                {
+                    AppStatusText.Text = fallbackProgId == null
+                        ? "没有找到这个应用注册的文件类型，也无法使用应用级打开方式。"
+                        : "没有找到单独注册的文件类型；将使用应用级打开方式（" + fallbackProgId + "）覆盖所选格式。";
+                }
+                else
+                {
+                    AppStatusText.Text = fallbackProgId == null
+                        ? "已找到 " + _appProgIdMap.Count + " 种文件类型。勾选后保存。"
+                        : "已找到 " + _appProgIdMap.Count + " 种文件类型；其余勾选格式将使用应用级打开方式（"
+                          + fallbackProgId + "）。";
+                }
             }
             catch (Exception ex)
             {
@@ -747,15 +750,9 @@ namespace EverDefault.App
             if (query.Length == 0)
                 return true;
 
-            return Contains(option.Title, query)
-                   || Contains(option.Detail, query)
-                   || Contains(option.Evidence, query);
-        }
-
-        private static bool Contains(string value, string query)
-        {
-            return !string.IsNullOrEmpty(value)
-                   && value.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
+            return SearchText.Matches(option.Title, query)
+                   || SearchText.Matches(option.Detail, query)
+                   || SearchText.Matches(option.Evidence, query);
         }
 
         private void OnNsFilterChanged(object sender, SelectionChangedEventArgs e)
@@ -890,14 +887,51 @@ namespace EverDefault.App
                 else
                 {
                     var app = SelectedApp();
-                    var supported = extensions.Where(e => _appProgIdMap.ContainsKey(e)).ToList();
+                    var fallbackProgId = app == null
+                        ? null
+                        : AppFormats.ResolveApplicationProgId(app.ExeName, app.ExePath);
+                    var covered = new List<string>();
+                    var missing = new List<string>();
+                    var usedFallback = false;
+                    foreach (var ext in extensions)
+                    {
+                        string progId;
+                        if (_appProgIdMap.TryGetValue(ext, out progId) && !string.IsNullOrWhiteSpace(progId))
+                        {
+                            covered.Add(ext);
+                        }
+                        else if (!string.IsNullOrWhiteSpace(fallbackProgId))
+                        {
+                            covered.Add(ext);
+                            usedFallback = true;
+                        }
+                        else
+                        {
+                            missing.Add(ext);
+                        }
+                    }
+
+                    string hint;
+                    if (app == null)
+                        hint = "先选择程序并点“扫描支持的格式”。";
+                    else if (extensions.Count == 0)
+                        hint = "还没有勾选文件类型。";
+                    else if (covered.Count == 0)
+                        hint = "没有可用的打开方式，请点“扫描支持的格式”或换一个程序。";
+                    else if (missing.Count > 0)
+                        hint = "将保护 " + covered.Count + " 个文件类型；以下格式缺少 ProgId："
+                               + string.Join(", ", missing) + "。";
+                    else if (usedFallback)
+                        hint = "将保护 " + covered.Count + " 个文件类型；未单独注册的格式使用应用级打开方式（"
+                               + fallbackProgId + "）。";
+                    else
+                        hint = "将保护 " + covered.Count + " 个已勾选的文件类型。";
+
                     Preview.ShowDefaultApp(
                         app == null ? "请选择程序" : app.DisplayName,
                         app == null ? null : app.ExePath,
-                        supported,
-                        app == null
-                            ? "先选择程序并点“扫描支持的格式”。"
-                            : "该程序支持 " + supported.Count + " 个已勾选的文件类型。");
+                        covered,
+                        hint);
                 }
             }
             else if (_module == RuleModule.NameSpace)

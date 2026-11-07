@@ -1,8 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
-using System.Diagnostics;
-using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
@@ -10,7 +8,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
-using EverDefault.Core.Engine;
+using EverDefault.App.Services;
 using EverDefault.App.Tray;
 using EverDefault.Core.Model;
 using EverDefault.Ipc;
@@ -28,39 +26,30 @@ namespace EverDefault.App
         private readonly HomePage _homePage;
         private readonly NotificationCenter _notifications = new NotificationCenter();
         private readonly DateTime _startedUtc = DateTime.UtcNow;
-        private readonly Queue<ToastMessage> _toasts = new Queue<ToastMessage>();
-        private readonly DispatcherTimer _toastTimer = new DispatcherTimer();
-        private ToastMessage _currentToast;
-
-        private const int LogPageSize = 500;
+        private readonly StatusPollingService _polling;
+        private readonly BackupService _backup;
+        private readonly UpdateService _updates;
+        private readonly ToastPresenter _toasts;
 
         private bool _refreshing;
         private bool _serviceRunning;
         private bool _settingsLoaded;
         private bool _reloadRequested;
-        private bool _updateBusy;
         private bool _onboardingShown;
         private string _currentPageKey = "home";
         private RefreshSnapshot _lastSnapshot;
         private AppSettings _lastSettings;
-
-        private List<RuleRow> _cachedRules;
-        private List<string> _cachedConflicts;
-        private List<Guid> _cachedConflictingIds;
-        private List<ChangeLogEntry> _cachedLogEntries;
-        private List<ActivityItem> _cachedLogs;
-        private readonly Dictionary<long, ActivityItem> _activityCache =
-            new Dictionary<long, ActivityItem>();
-        private int _cachedRulesRevision = -1;
-        private long _cachedLogLastId = -1;
-        private DateTime _cachedStartedUtc = DateTime.MinValue;
-        private bool _snapshotLoaded;
 
         public MainWindow()
         {
             InitializeComponent();
             WindowSizing.Clamp(this);
             WindowPlacement.Restore(this);
+
+            _polling = new StatusPollingService(_client);
+            _backup = new BackupService(this, this, () => _timer.Stop(), () => _timer.Start());
+            _updates = new UpdateService(this, () => IsVisible);
+            _toasts = new ToastPresenter(ToastBanner, ToastText, key => TryFindResource(key) as Brush);
 
             _homePage = new HomePage(this);
             _protectionPage = new ProtectionPage(this);
@@ -89,10 +78,6 @@ namespace EverDefault.App
 
             _timer.Tick += (sender, args) => Refresh();
             _timer.Start();
-
-            _toastTimer.Interval = TimeSpan.FromSeconds(4);
-            _toastTimer.Tick += (sender, args) => HideToast();
-            _toastTimer.Stop();
 
             IsVisibleChanged += (sender, args) =>
             {
@@ -237,7 +222,7 @@ namespace EverDefault.App
             _refreshing = true;
             try
             {
-                var snapshot = await Task.Run(() => FetchSnapshot());
+                var snapshot = await Task.Run(() => _polling.Fetch());
                 ApplySnapshot(snapshot);
             }
             catch (Exception ex)
@@ -248,172 +233,6 @@ namespace EverDefault.App
             {
                 _refreshing = false;
             }
-        }
-
-        private RefreshSnapshot FetchSnapshot()
-        {
-            var snapshot = new RefreshSnapshot();
-
-            var statusResponse = _client.Send(IpcProtocol.CommandGetStatus);
-            snapshot.ServiceRunning = statusResponse.Success;
-            snapshot.StatusError = statusResponse.Error;
-            if (!statusResponse.Success)
-                return snapshot;
-
-            var status = PipeJson.Deserialize<ServiceStatus>(statusResponse.Payload);
-            snapshot.Status = status;
-            if (status == null)
-                return snapshot;
-
-            var serviceRestarted = !_snapshotLoaded || status.StartedUtc != _cachedStartedUtc;
-
-            // Older engines do not report revisions; fall back to fetching every poll.
-            var revisioned = status.RulesRevision != 0 || status.LogLastId != 0;
-
-            if (!revisioned || serviceRestarted || status.RulesRevision != _cachedRulesRevision)
-            {
-                var rulesResponse = _client.Send(IpcProtocol.CommandGetRules);
-                if (rulesResponse.Success)
-                {
-                    var result = RuleCodec.DeserializeObject<RuleListResult>(rulesResponse.Payload);
-                    if (result != null)
-                    {
-                        _cachedRules = result.Rules.Select(r => new RuleRow(r)).ToList();
-                        _cachedConflicts = result.Conflicts ?? new List<string>();
-                        _cachedConflictingIds = result.ConflictingRuleIds ?? new List<Guid>();
-                        _cachedRulesRevision = status.RulesRevision;
-                        _activityCache.Clear();
-                        snapshot.RulesChanged = true;
-                    }
-                }
-            }
-
-            snapshot.Rules = _cachedRules;
-            snapshot.Conflicts = _cachedConflicts;
-            snapshot.ConflictingRuleIds = _cachedConflictingIds;
-
-            var logReset = !revisioned || serviceRestarted || status.LogLastId < _cachedLogLastId;
-            if (logReset)
-            {
-                FetchFullLog(snapshot);
-            }
-            else if (status.LogLastId > _cachedLogLastId)
-            {
-                if (!FetchIncrementalLog())
-                    FetchFullLog(snapshot);
-                else
-                    snapshot.LogsChanged = true;
-            }
-
-            // Rule names/targets appear in log text; rebuild when the rules changed. A full
-            // log reset already rebuilt everything with the new rules.
-            if (snapshot.RulesChanged && !logReset && _cachedLogEntries != null)
-            {
-                _activityCache.Clear();
-                var ruleMap = CurrentRuleMap();
-                foreach (var entry in _cachedLogEntries)
-                {
-                    var item = ActivityFactory.BuildItem(entry, ruleMap);
-                    if (item != null)
-                        _activityCache[entry.Id] = item;
-                }
-
-                snapshot.LogsChanged = true;
-            }
-
-            if (snapshot.LogsChanged || _cachedLogs == null)
-            {
-                _cachedLogs = new List<ActivityItem>(_cachedLogEntries == null ? 0 : _cachedLogEntries.Count);
-                if (_cachedLogEntries != null)
-                {
-                    foreach (var entry in _cachedLogEntries)
-                    {
-                        ActivityItem item;
-                        if (_activityCache.TryGetValue(entry.Id, out item))
-                            _cachedLogs.Add(item);
-                    }
-                }
-            }
-
-            snapshot.Logs = _cachedLogs;
-
-            _cachedStartedUtc = status.StartedUtc;
-            _snapshotLoaded = true;
-            return snapshot;
-        }
-
-        private void FetchFullLog(RefreshSnapshot snapshot)
-        {
-            var response = _client.Send(IpcProtocol.CommandGetLog, new LogQuery { Max = LogPageSize });
-            if (!response.Success)
-                return;
-
-            var page = PipeJson.Deserialize<LogPage>(response.Payload);
-            var entries = page == null ? new List<ChangeLogEntry>() : page.Entries;
-            _cachedLogEntries = new List<ChangeLogEntry>(entries);
-            _cachedLogLastId = entries.Count > 0
-                ? entries[0].Id
-                : (page == null ? 0 : page.LastId);
-
-            _activityCache.Clear();
-            var ruleMap = CurrentRuleMap();
-            foreach (var entry in _cachedLogEntries)
-            {
-                var item = ActivityFactory.BuildItem(entry, ruleMap);
-                if (item != null)
-                    _activityCache[entry.Id] = item;
-            }
-
-            snapshot.LogsChanged = true;
-        }
-
-        private bool FetchIncrementalLog()
-        {
-            var response = _client.Send(IpcProtocol.CommandGetLog, new LogQuery
-            {
-                AfterId = _cachedLogLastId,
-                Max = LogPageSize
-            });
-            if (!response.Success)
-                return false;
-
-            var page = PipeJson.Deserialize<LogPage>(response.Payload);
-            var entries = page == null ? new List<ChangeLogEntry>() : page.Entries;
-            if (entries.Count == 0)
-                return true;
-
-            if (_cachedLogEntries == null || entries[0].Id > _cachedLogLastId + 1)
-                return false;
-
-            var ruleMap = CurrentRuleMap();
-            for (var i = 0; i < entries.Count; i++)
-            {
-                var entry = entries[i];
-                _cachedLogEntries.Insert(0, entry);
-                var item = ActivityFactory.BuildItem(entry, ruleMap);
-                if (item != null)
-                    _activityCache[entry.Id] = item;
-            }
-
-            while (_cachedLogEntries.Count > LogPageSize)
-            {
-                var removed = _cachedLogEntries[_cachedLogEntries.Count - 1];
-                _cachedLogEntries.RemoveAt(_cachedLogEntries.Count - 1);
-                _activityCache.Remove(removed.Id);
-            }
-
-            _cachedLogLastId = entries[entries.Count - 1].Id;
-            return true;
-        }
-
-        private Dictionary<Guid, RuleBase> CurrentRuleMap()
-        {
-            if (_cachedRules == null)
-                return new Dictionary<Guid, RuleBase>();
-
-            return _cachedRules
-                .GroupBy(r => r.Rule.Id)
-                .ToDictionary(g => g.Key, g => g.First().Rule);
         }
 
         private void ApplySnapshot(RefreshSnapshot snapshot)
@@ -539,7 +358,7 @@ namespace EverDefault.App
             _homePage.ApplySettings(settings);
 
             if (settings.CheckForUpdates)
-                CheckForUpdates(settings.UpdateCheckInterval);
+                _updates.CheckIfDue(settings.UpdateCheckInterval);
 
             MaybeShowOnboarding(settings);
         }
@@ -672,17 +491,7 @@ namespace EverDefault.App
             if (_lastSnapshot == null || _lastSnapshot.Status == null)
                 return;
 
-            var status = _lastSnapshot.Status;
-            var paused = status.PauseUntilUtc.HasValue && status.PauseUntilUtc.Value > DateTime.UtcNow;
-
-            IpcResponse response;
-            if (paused)
-                response = await SendAsync(IpcProtocol.CommandResumeAll);
-            else if (!status.MonitoringEnabled)
-                response = await SendAsync(IpcProtocol.CommandSetMonitoring, true.ToString());
-            else
-                response = await SendAsync(IpcProtocol.CommandPauseAll, 60);
-
+            var response = await ProtectionCommands.TogglePauseAsync(this, _lastSnapshot.Status);
             if (!response.Success)
                 ShowWarning("操作失败：" + response.Error);
 
@@ -694,13 +503,8 @@ namespace EverDefault.App
             if (_lastSnapshot == null || _lastSnapshot.Status == null)
                 return;
 
-            if (minutes > 0 && !_lastSnapshot.Status.MonitoringEnabled)
-                await SendAsync(IpcProtocol.CommandSetMonitoring, true.ToString());
-
-            var response = minutes > 0
-                ? await SendAsync(IpcProtocol.CommandPauseAll, minutes)
-                : await SendAsync(IpcProtocol.CommandResumeAll);
-
+            var response = await ProtectionCommands.PauseForAsync(
+                this, minutes, _lastSnapshot.Status.MonitoringEnabled);
             if (!response.Success)
                 ShowWarning("操作失败：" + response.Error);
 
@@ -722,34 +526,6 @@ namespace EverDefault.App
 
             await RuleApply.SaveAndRunAsync(this, list);
             Refresh();
-        }
-
-        private async void CheckForUpdates(UpdateInterval interval)
-        {
-            if (_updateBusy || !UpdateChecker.IsDue(interval))
-                return;
-
-            _updateBusy = true;
-            try
-            {
-                var info = await UpdateChecker.CheckAsync();
-                if (info != null && info.Available && IsVisible)
-                {
-                    var result = MessageBox.Show(this,
-                        "发现新版本 " + info.LatestTag + "（当前 " + UpdateChecker.CurrentVersion() + "）。\n\n是否打开发布页面？",
-                        "检查更新", MessageBoxButton.YesNo, MessageBoxImage.Information);
-                    if (result == MessageBoxResult.Yes && !string.IsNullOrEmpty(info.ReleaseUrl))
-                        Process.Start(info.ReleaseUrl);
-                }
-            }
-            catch (Exception)
-            {
-                // Network failures are non-fatal.
-            }
-            finally
-            {
-                _updateBusy = false;
-            }
         }
 
         private void OnRefresh(object sender, RoutedEventArgs e)
@@ -802,158 +578,22 @@ namespace EverDefault.App
 
         public void ExportBackup()
         {
-            _ = ExportBackupAsync();
+            _backup.Export();
         }
 
         public void ImportBackup()
         {
-            _ = ImportBackupAsync();
+            _backup.Import();
         }
 
         private void OnExport(object sender, RoutedEventArgs e)
         {
-            _ = ExportBackupAsync();
-        }
-
-        private async Task ExportBackupAsync()
-        {
-            var response = await SendAsync(IpcProtocol.CommandGetRules);
-            if (!response.Success)
-            {
-                ShowInfo("后台保护未运行，无法导出：" + response.Error);
-                return;
-            }
-
-            var result = RuleCodec.DeserializeObject<RuleListResult>(response.Payload);
-            if (result == null || result.Rules.Count == 0)
-            {
-                ShowInfo("当前没有保护项可导出。");
-                return;
-            }
-
-            var dialog = new Microsoft.Win32.SaveFileDialog
-            {
-                Filter = "JSON 文件 (*.json)|*.json|所有文件 (*.*)|*.*",
-                FileName = "everdefault-protections.json",
-                DefaultExt = ".json"
-            };
-
-            bool? accepted;
-            _timer.Stop();
-            try
-            {
-                accepted = dialog.ShowDialog(this);
-            }
-            finally
-            {
-                _timer.Start();
-            }
-
-            if (accepted != true)
-                return;
-
-            try
-            {
-                var document = RuleDocumentMapper.ToDocument(result.Rules);
-                File.WriteAllText(dialog.FileName, PipeJson.Serialize(document));
-                ShowInfo("已导出 " + result.Rules.Count + " 条保护：\n" + dialog.FileName);
-            }
-            catch (Exception ex)
-            {
-                ShowWarning("导出失败：" + ex.Message);
-            }
+            _backup.Export();
         }
 
         private void OnImport(object sender, RoutedEventArgs e)
         {
-            _ = ImportBackupAsync();
-        }
-
-        private async Task ImportBackupAsync()
-        {
-            var dialog = new Microsoft.Win32.OpenFileDialog
-            {
-                Filter = "JSON 文件 (*.json)|*.json|所有文件 (*.*)|*.*",
-                DefaultExt = ".json"
-            };
-
-            bool? accepted;
-            _timer.Stop();
-            try
-            {
-                accepted = dialog.ShowDialog(this);
-            }
-            finally
-            {
-                _timer.Start();
-            }
-
-            if (accepted != true)
-                return;
-
-            RuleDocument document;
-            try
-            {
-                document = PipeJson.Deserialize<RuleDocument>(File.ReadAllText(dialog.FileName));
-            }
-            catch (Exception ex)
-            {
-                ShowWarning("文件解析失败：" + ex.Message);
-                return;
-            }
-
-            if (document == null || document.Rules == null || document.Rules.Count == 0)
-            {
-                ShowInfo("文件中没有可导入的保护。");
-                return;
-            }
-
-            var succeeded = 0;
-            var errors = new List<string>();
-            var rules = new List<RuleBase>();
-
-            foreach (var dto in document.Rules)
-            {
-                string error;
-                var rule = RuleDocumentMapper.ToRule(dto, out error);
-                if (rule == null)
-                {
-                    errors.Add(error);
-                    continue;
-                }
-
-                rules.Add(rule);
-            }
-
-            SaveApplyOutcome outcome = null;
-            if (rules.Count > 0)
-            {
-                outcome = await RuleApply.SaveAndRunAsync(
-                    this, rules, showMessages: false);
-                if (outcome.Saved)
-                    succeeded = rules.Count;
-                else
-                    errors.Add("批量导入失败: " + outcome.Error);
-            }
-
-            Refresh();
-
-            var message = "导入完成：成功 " + succeeded + " 条";
-            if (outcome != null && outcome.Saved)
-            {
-                if (outcome.Declined)
-                    message += "\n删除类保护已导入，但未立即应用。";
-                else if (outcome.Result != null)
-                    message += "\n" + outcome.Result.Message;
-            }
-
-            if (errors.Count > 0)
-                message += "，失败 " + errors.Count + " 条：\n" + string.Join("\n", errors.Take(8));
-
-            if (errors.Count > 0)
-                ShowWarning(message);
-            else
-                ShowInfo(message);
+            _backup.Import();
         }
 
         public Task<IpcResponse> SendAsync(string command, object payload = null)
@@ -963,100 +603,39 @@ namespace EverDefault.App
 
         public void ShowInfo(string message)
         {
-            EnqueueToast(message, false);
+            _toasts.Show(message, false);
         }
 
         public void ShowWarning(string message)
         {
-            EnqueueToast(message, true);
-        }
-
-        private void EnqueueToast(string message, bool warning)
-        {
-            if (string.IsNullOrWhiteSpace(message))
-                return;
-
-            _toasts.Enqueue(new ToastMessage { Text = message, Warning = warning });
-            if (ToastBanner.Visibility != Visibility.Visible)
-                ShowNextToast();
-        }
-
-        private void ShowNextToast()
-        {
-            if (_toasts.Count == 0)
-            {
-                ToastBanner.Visibility = Visibility.Collapsed;
-                _toastTimer.Stop();
-                return;
-            }
-
-            var message = _toasts.Dequeue();
-            _currentToast = message;
-            ToastText.Text = message.Text;
-            ToastBanner.Background = TryFindResource(
-                message.Warning ? "WarningSubtleBrush" : "SurfaceAltBrush") as Brush
-                ?? Brushes.Transparent;
-            ToastBanner.BorderBrush = TryFindResource(
-                message.Warning ? "WarningBrush" : "AccentBrush") as Brush
-                ?? Brushes.Gray;
-            ToastBanner.Visibility = Visibility.Visible;
-
-            RestartToastTimer();
-        }
-
-        private void RestartToastTimer()
-        {
-            _toastTimer.Stop();
-            if (_currentToast == null)
-                return;
-
-            _toastTimer.Interval = TimeSpan.FromSeconds(_currentToast.Warning ? 12 : 5);
-            _toastTimer.Start();
+            _toasts.Show(message, true);
         }
 
         private void OnToastMouseEnter(object sender, MouseEventArgs e)
         {
-            _toastTimer.Stop();
+            _toasts.Pause();
         }
 
         private void OnToastMouseLeave(object sender, MouseEventArgs e)
         {
-            if (ToastBanner.Visibility == Visibility.Visible)
-                RestartToastTimer();
+            _toasts.Resume();
         }
 
         private void OnToastClose(object sender, RoutedEventArgs e)
         {
-            HideToast();
+            _toasts.Hide();
         }
 
         private void OnToastCopy(object sender, RoutedEventArgs e)
         {
             try
             {
-                Clipboard.SetText(ToastText.Text ?? string.Empty);
+                Clipboard.SetText(_toasts.CurrentText ?? string.Empty);
             }
             catch (Exception)
             {
                 // The clipboard can be locked by another process; copying is optional.
             }
-        }
-
-        private void HideToast()
-        {
-            _toastTimer.Stop();
-            _currentToast = null;
-            ToastBanner.Visibility = Visibility.Collapsed;
-
-            if (_toasts.Count > 0)
-                ShowNextToast();
-        }
-
-        private sealed class ToastMessage
-        {
-            public string Text { get; set; }
-
-            public bool Warning { get; set; }
         }
 
         public bool Confirm(string message)

@@ -9,15 +9,7 @@ namespace EverDefault.Persistence.Json
 
         private static JsonSerializerSettings Create()
         {
-            return new JsonSerializerSettings
-            {
-                TypeNameHandling = TypeNameHandling.Objects,
-                NullValueHandling = NullValueHandling.Ignore,
-                DateParseHandling = DateParseHandling.DateTime,
-                Formatting = Formatting.Indented,
-                ContractResolver = new DictionaryTypeNameResolver(),
-                SerializationBinder = new SafeSerializationBinder()
-            };
+            return EverDefaultJson.Create(Formatting.Indented, DateParseHandling.DateTime);
         }
     }
 }

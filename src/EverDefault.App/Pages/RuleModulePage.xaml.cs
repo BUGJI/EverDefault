@@ -152,9 +152,9 @@ namespace EverDefault.App
         {
             var text = SearchBox.Text.Trim();
             if (text.Length > 0
-                && !Contains(row.Name, text)
-                && !Contains(row.Target, text)
-                && !Contains(row.Summary, text))
+                && !SearchText.Matches(row.Name, text)
+                && !SearchText.Matches(row.Target, text)
+                && !SearchText.Matches(row.Summary, text))
             {
                 return false;
             }
@@ -167,12 +167,6 @@ namespace EverDefault.App
                 return !row.Rule.Enabled;
 
             return true;
-        }
-
-        private static bool Contains(string value, string text)
-        {
-            return !string.IsNullOrEmpty(value)
-                   && value.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private RuleRow CurrentRule()

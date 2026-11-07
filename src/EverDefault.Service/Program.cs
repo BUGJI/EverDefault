@@ -5,6 +5,7 @@ using System.Threading;
 using EverDefault.Core.Os;
 using EverDefault.Ipc;
 using EverDefault.Persistence;
+using EverDefault.Registry;
 using EverDefault.Registry.Access;
 using EverDefault.Registry.Users;
 using EverDefault.Service.Hosting;
@@ -199,7 +200,7 @@ namespace EverDefault.Service
 
             try
             {
-                var parsed = RuleCodec.DeserializeObject<Core.Engine.RuleListResult>(list.Payload);
+                var parsed = RuleCodec.DeserializeObject<RuleListResult>(list.Payload);
                 Console.WriteLine("parsed rules=" + (parsed == null ? -1 : parsed.Rules.Count)
                                   + " modules=" + string.Join(",", parsed.Rules.ConvertAll(r => r.Module.ToString())));
             }
@@ -244,7 +245,7 @@ namespace EverDefault.Service
             var logStore = new JsonChangeLogStore();
             var settingsStore = new JsonSettingsStore();
             var registry = new RegistryAccess();
-            var os = OsInfo.Detect();
+            var os = OsInfoDetector.Detect();
 
             return new EngineHost(ruleStore, baselineStore, logStore, settingsStore, registry, os);
         }

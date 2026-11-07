@@ -51,25 +51,13 @@ namespace EverDefault.Service.Modules
         /// </summary>
         private IEnumerable<string> ResolvePatterns(IEnumerable<string> patterns)
         {
-            if (patterns == null || _ctx.UserScope == null)
+            if (patterns == null)
                 yield break;
 
             foreach (var pattern in patterns)
             {
-                if (string.IsNullOrWhiteSpace(pattern))
-                    continue;
-
-                if (!Wildcard.HasWildcard(pattern))
-                {
-                    foreach (var expanded in _ctx.UserScope.ExpandCurrentUser(pattern))
-                        yield return expanded;
-                    continue;
-                }
-
-                var prefix = Wildcard.StaticPrefix(pattern);
-                var suffix = pattern.Substring(prefix.Length);
-                foreach (var expanded in _ctx.UserScope.ExpandCurrentUser(prefix))
-                    yield return expanded + suffix;
+                foreach (var expanded in UserPathExpander.Expand(_ctx.UserScope, pattern))
+                    yield return expanded;
             }
         }
 
@@ -161,12 +149,13 @@ namespace EverDefault.Service.Modules
             WritePolicyValue(rule, rule, current, desired, ChangeOrigin.Manual, "保存规则时预写策略");
         }
 
-        public void Handle(RuleBase rule, ChangeOrigin origin)
+        public RuleRunOutcome Handle(RuleBase rule, ChangeOrigin origin)
         {
             var custom = rule as CustomRegistryRule;
             if (custom == null)
-                return;
+                return RuleRunOutcome.Ok();
 
+            var failed = false;
             var current = CaptureTargetValues(custom);
             var currentMap = current.ToDictionary(v => v.KeyPath + Separator + v.Name, v => v,
                 StringComparer.OrdinalIgnoreCase);
@@ -193,7 +182,8 @@ namespace EverDefault.Service.Modules
                             ValueKind = custom.ExpectedKind ?? value.Kind,
                             Data = custom.ExpectedData
                         };
-                        Apply(custom, rule, value, desired, origin, "expected value mismatch");
+                        if (!Apply(custom, rule, value, desired, origin, "expected value mismatch"))
+                            failed = true;
                     }
                 }
                 else if (baseline.TryGetValue(value.KeyPath + Separator + value.Name, out desired))
@@ -201,13 +191,15 @@ namespace EverDefault.Service.Modules
                     if (!string.Equals(desired.Data, value.Data, StringComparison.Ordinal)
                         || !string.Equals(desired.ValueKind, value.Kind, StringComparison.Ordinal))
                     {
-                        Apply(custom, rule, value, desired, origin, "value changed");
+                        if (!Apply(custom, rule, value, desired, origin, "value changed"))
+                            failed = true;
                     }
                 }
                 else
                 {
                     // Value appeared that was not in the baseline: baseline says "absent".
-                    Apply(custom, rule, value, null, origin, "unexpected new value");
+                    if (!Apply(custom, rule, value, null, origin, "unexpected new value"))
+                        failed = true;
                 }
             }
 
@@ -223,8 +215,13 @@ namespace EverDefault.Service.Modules
                     Name = record.ValueName,
                     Exists = false
                 };
-                Apply(custom, rule, removed, record, origin, "value deleted");
+                if (!Apply(custom, rule, removed, record, origin, "value deleted"))
+                    failed = true;
             }
+
+            return failed
+                ? RuleRunOutcome.Failed("部分自定义注册表值未能还原")
+                : RuleRunOutcome.Ok();
         }
 
         private static bool MatchesExpected(CustomRegistryRule rule, RegistryValueData value)
@@ -246,7 +243,7 @@ namespace EverDefault.Service.Modules
             }
         }
 
-        private void Apply(
+        private bool Apply(
             CustomRegistryRule rule,
             RuleBase baseRule,
             RegistryValueData current,
@@ -257,7 +254,7 @@ namespace EverDefault.Service.Modules
             var action = rule.OnMismatch != RuleAction.Restore ? rule.OnMismatch : baseRule.Action;
 
             if (_ctx.Settings != null && !_ctx.Settings.MonitoringEnabled)
-                return;
+                return true;
 
             try
             {
@@ -274,8 +271,7 @@ namespace EverDefault.Service.Modules
                         break;
 
                     case RuleAction.WritePolicy:
-                        WritePolicyValue(rule, baseRule, current, desired, origin, reason);
-                        return;
+                        return WritePolicyValue(rule, baseRule, current, desired, origin, reason);
 
                     default:
                         if (desired != null && desired.Exists)
@@ -295,12 +291,14 @@ namespace EverDefault.Service.Modules
                 _ctx.WriteLog(baseRule, current.KeyPath, current.Name, current.Data,
                     desired != null && desired.Exists ? desired.Data : null,
                     action.ToString(), result, origin, reason);
+                return true;
             }
             catch (Exception ex)
             {
                 _ctx.WriteLog(baseRule, current.KeyPath, current.Name, current.Data, null,
                     action.ToString(), "failed", origin, reason + ": " + ex.Message);
                 _ctx.WriteTrace("custom rule failed: " + ex.Message);
+                return false;
             }
         }
 
@@ -308,7 +306,7 @@ namespace EverDefault.Service.Modules
         /// Writes the desired value to the rule's policy key so Windows enforces it, rather
         /// than merely reverting the monitored key. HKCU policy keys are expanded per target user.
         /// </summary>
-        private void WritePolicyValue(
+        private bool WritePolicyValue(
             CustomRegistryRule rule,
             RuleBase baseRule,
             RegistryValueData current,
@@ -323,14 +321,14 @@ namespace EverDefault.Service.Modules
             {
                 _ctx.WriteLog(baseRule, rule.PolicyKey, valueName, current.Data, null,
                     action, "failed", origin, "未配置策略键(PolicyKey)");
-                return;
+                return false;
             }
 
             if (desired == null || !desired.Exists)
             {
                 _ctx.WriteLog(baseRule, rule.PolicyKey, valueName, current.Data, null,
                     action, "failed", origin, "写策略需要期望值或基线值");
-                return;
+                return false;
             }
 
             var kind = !string.IsNullOrWhiteSpace(desired.ValueKind) ? desired.ValueKind : current.Kind;
@@ -341,6 +339,7 @@ namespace EverDefault.Service.Modules
             if (targets.Count == 0)
                 targets.Add(rule.PolicyKey);
 
+            var ok = true;
             foreach (var target in targets)
             {
                 try
@@ -351,11 +350,14 @@ namespace EverDefault.Service.Modules
                 }
                 catch (Exception ex)
                 {
+                    ok = false;
                     _ctx.WriteLog(baseRule, target, valueName, current.Data, null,
                         action, "failed", origin, "策略写入失败: " + ex.Message);
                     _ctx.WriteTrace("policy write failed: " + ex.Message);
                 }
             }
+
+            return ok;
         }
     }
 }

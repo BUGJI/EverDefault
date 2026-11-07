@@ -46,7 +46,7 @@ namespace EverDefault.Registry.Access
 
                 var kind = key.GetValueKind(valueName ?? string.Empty);
                 var raw = key.GetValue(valueName ?? string.Empty, null, Win32.RegistryValueOptions.DoNotExpandEnvironmentNames);
-                var lastWrite = UserChoiceManager.ReadLastWriteTime(key);
+                var lastWrite = UserChoiceKeyMetadata.ReadLastWriteTime(key);
 
                 return new RegistryValueData
                 {
@@ -143,7 +143,7 @@ namespace EverDefault.Registry.Access
                 if (key == null)
                     return result;
 
-                var lastWrite = UserChoiceManager.ReadLastWriteTime(key);
+                var lastWrite = UserChoiceKeyMetadata.ReadLastWriteTime(key);
                 foreach (var name in key.GetValueNames())
                 {
                     var kind = key.GetValueKind(name);
@@ -182,7 +182,7 @@ namespace EverDefault.Registry.Access
         {
             using (var key = OpenKey(fullKeyPath, false))
             {
-                return key == null ? 0 : UserChoiceManager.ReadLastWriteTime(key);
+                return key == null ? 0 : UserChoiceKeyMetadata.ReadLastWriteTime(key);
             }
         }
 

@@ -8,7 +8,7 @@ using EverDefault.Registry.Associations;
 
 namespace EverDefault.App
 {
-    public sealed class AdoptRow : INotifyPropertyChanged
+    public sealed class AdoptRow : ObservableObject
     {
         private bool _selected;
 
@@ -46,22 +46,7 @@ namespace EverDefault.App
         public bool IsSelected
         {
             get { return _selected; }
-            set
-            {
-                if (_selected == value)
-                    return;
-                _selected = value;
-                OnPropertyChanged("IsSelected");
-            }
-        }
-
-        public event PropertyChangedEventHandler PropertyChanged;
-
-        private void OnPropertyChanged(string name)
-        {
-            var handler = PropertyChanged;
-            if (handler != null)
-                handler(this, new PropertyChangedEventArgs(name));
+            set { Set(ref _selected, value); }
         }
     }
 

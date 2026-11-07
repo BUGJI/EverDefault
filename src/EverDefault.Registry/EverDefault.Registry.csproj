@@ -2,7 +2,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\EverDefault.Core\EverDefault.Core.csproj" />
-    <Reference Include="System.Web.Extensions" />
   </ItemGroup>
 
 </Project>

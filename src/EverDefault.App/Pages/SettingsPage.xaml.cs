@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Threading.Tasks;
@@ -19,6 +20,9 @@ namespace EverDefault.App
         private bool _serviceRunning;
         private bool _dirty;
         private bool _suppressDirty;
+        private bool _saving;
+        private bool _modeBusy;
+        private bool _closeBehaviorSync;
         private ServiceHostMode _hostMode;
         private AppSettings _current;
 
@@ -31,6 +35,12 @@ namespace EverDefault.App
             OsBox.ItemsSource = Display.Options<OsFamily>(Display.Os);
             UserScopeBox.ItemsSource = Display.Options<UserScopeMode>(Display.UserScope);
             UpdateIntervalBox.ItemsSource = Display.Options<UpdateInterval>(Display.UpdateIntervalText);
+            CloseBehaviorBox.ItemsSource = new List<EnumOption>
+            {
+                new EnumOption { Value = "hide", Text = "隐藏到托盘（继续保护）" },
+                new EnumOption { Value = "exit", Text = "退出程序" }
+            };
+            SyncCloseBehavior();
 
             StartupBox.Checked += (s, e) => HideToTrayBox.IsEnabled = true;
             StartupBox.Unchecked += (s, e) => HideToTrayBox.IsEnabled = false;
@@ -53,6 +63,7 @@ namespace EverDefault.App
             OsBox.SelectionChanged += OnSettingChanged;
             UserScopeBox.SelectionChanged += OnSettingChanged;
             RetentionBox.TextChanged += OnSettingChanged;
+            RetentionBox.TextChanged += OnRetentionChanged;
 
             CurrentVersionText.Text = "当前版本 " + UpdateChecker.CurrentVersion();
             SaveButton.IsEnabled = false;
@@ -61,9 +72,37 @@ namespace EverDefault.App
         public void OnActivated()
         {
             _ = RefreshModeSectionAsync(forceCheck: true);
+            SyncCloseBehavior();
 
             if (!_loaded)
                 LoadAsync();
+        }
+
+        private void SyncCloseBehavior()
+        {
+            _closeBehaviorSync = true;
+            try
+            {
+                CloseBehaviorBox.SelectedValue = _host.CloseToTray ? "hide" : "exit";
+            }
+            finally
+            {
+                _closeBehaviorSync = false;
+            }
+        }
+
+        private void OnCloseBehaviorChanged(object sender, SelectionChangedEventArgs e)
+        {
+            var selected = CloseBehaviorBox.SelectedValue as string;
+            if (_closeBehaviorSync || selected == null)
+                return;
+
+            var hideToTray = string.Equals(selected, "hide", StringComparison.OrdinalIgnoreCase);
+            _host.CloseToTray = hideToTray;
+            if (_loaded && !_dirty)
+                StatusText.Text = hideToTray
+                    ? "已设置：关闭主窗口时隐藏到托盘。"
+                    : "已设置：关闭主窗口时退出程序。";
         }
 
         public void ApplySnapshot(RefreshSnapshot snapshot)
@@ -84,7 +123,7 @@ namespace EverDefault.App
             }
 
             Hint.Text = "这些设置保存在后台服务中，修改后点“保存设置”。";
-            SaveButton.IsEnabled = _loaded;
+            SaveButton.IsEnabled = _loaded && _dirty && !_saving;
 
             if (!_loaded)
                 LoadAsync();
@@ -93,6 +132,42 @@ namespace EverDefault.App
         public bool HasUnsavedChanges
         {
             get { return _dirty; }
+        }
+
+        public void DiscardUnsavedChanges()
+        {
+            if (!_dirty)
+                return;
+
+            var saved = _current ?? new AppSettings();
+            ApplyToUi(saved);
+            StatusText.Text = "已还原为上次保存的设置。";
+            _host.ApplyUserSettings(saved);
+        }
+
+        private static AppSettings CopySettings(AppSettings source)
+        {
+            source = source ?? new AppSettings();
+            return new AppSettings
+            {
+                MonitoringEnabled = source.MonitoringEnabled,
+                OnboardingCompleted = source.OnboardingCompleted,
+                ShowNotifications = source.ShowNotifications,
+                NotifyOnFailure = source.NotifyOnFailure,
+                AdvancedMode = source.AdvancedMode,
+                PauseUntilUtc = source.PauseUntilUtc,
+                RunAtStartup = source.RunAtStartup,
+                HideToTrayOnStartup = source.HideToTrayOnStartup,
+                CheckForUpdates = source.CheckForUpdates,
+                UpdateCheckInterval = source.UpdateCheckInterval,
+                Theme = source.Theme,
+                OsOverride = source.OsOverride,
+                LogRetentionDays = source.LogRetentionDays,
+                TargetUserScope = source.TargetUserScope,
+                ServiceAuthorizedSids = source.ServiceAuthorizedSids == null
+                    ? new List<string>()
+                    : new List<string>(source.ServiceAuthorizedSids)
+            };
         }
 
         private void OnThemePreview(object sender, SelectionChangedEventArgs e)
@@ -128,15 +203,35 @@ namespace EverDefault.App
 
         private void UpdateModeButtons()
         {
-            InstallServiceButton.IsEnabled = !_installed;
-            RestartServiceButton.IsEnabled = true;
-            UninstallServiceButton.IsEnabled = _installed;
+            InstallServiceButton.IsEnabled = !_modeBusy && !_installed;
+            RestartServiceButton.IsEnabled = !_modeBusy;
+            UninstallServiceButton.IsEnabled = !_modeBusy && _installed;
             UpdateModeText();
         }
 
         private void OnSettingChanged(object sender, RoutedEventArgs e)
         {
             MarkDirty();
+        }
+
+        private void OnRetentionChanged(object sender, TextChangedEventArgs e)
+        {
+            if (!_loaded)
+                return;
+            ValidateRetention();
+        }
+
+        private bool ValidateRetention()
+        {
+            int retention;
+            var valid = int.TryParse(RetentionBox.Text, out retention) && retention > 0;
+            RetentionError.Text = valid ? string.Empty : "日志保留天数必须是大于 0 的整数。";
+            RetentionError.Visibility = valid ? Visibility.Collapsed : Visibility.Visible;
+            if (valid)
+                RetentionBox.ClearValue(Control.BorderBrushProperty);
+            else
+                RetentionBox.BorderBrush = TryFindResource("DangerBrush") as System.Windows.Media.Brush;
+            return valid;
         }
 
         private void MarkDirty()
@@ -147,7 +242,7 @@ namespace EverDefault.App
             _dirty = true;
             DirtyText.Visibility = Visibility.Visible;
             if (_serviceRunning)
-                SaveButton.IsEnabled = true;
+                SaveButton.IsEnabled = !_saving;
         }
 
         private void UpdateModeText()
@@ -166,14 +261,20 @@ namespace EverDefault.App
 
         private void OnInstallService(object sender, RoutedEventArgs e)
         {
+            if (_modeBusy)
+                return;
+
             if (!_host.Confirm(
-                    "将安装为 Windows 服务：开机自启，可守护系统级(HKLM)与所有用户。\n需要管理员权限，确定继续？"))
+                    "将安装为 Windows 服务：开机自启，可守护系统级(HKLM)与所有用户。\n需要管理员权限，确定继续？",
+                    "安装服务", false))
                 return;
 
             if (ServiceControl.InstallAsService())
             {
                 _installedKnown = false;
-                ModeActionStatus.Text = "已启动安装程序，完成后将以服务模式运行。";
+                _modeBusy = true;
+                UpdateModeButtons();
+                ModeActionStatus.Text = "正在安装服务，完成后将以服务模式运行…";
                 ScheduleModeRefresh();
                 _host.Refresh();
             }
@@ -185,18 +286,34 @@ namespace EverDefault.App
 
         private void OnRestartService(object sender, RoutedEventArgs e)
         {
+            if (_modeBusy)
+                return;
+
             if (_installed)
             {
-                ModeActionStatus.Text = ServiceControl.RestartInstalled()
-                    ? "已请求重启服务（需要管理员权限）。"
+                var started = ServiceControl.RestartInstalled();
+                ModeActionStatus.Text = started
+                    ? "正在重启服务（需要管理员权限）…"
                     : (ServiceControl.LastError ?? "重启被取消或失败。");
+                if (started)
+                {
+                    _modeBusy = true;
+                    UpdateModeButtons();
+                    ScheduleModeRefresh();
+                }
             }
             else
             {
-                ModeActionStatus.Text = ServiceControl.RestartTemporary()
-                    ? "已重启用户模式服务。"
+                var started = ServiceControl.RestartTemporary();
+                ModeActionStatus.Text = started
+                    ? "正在重启用户模式服务…"
                     : (ServiceControl.LastError ?? "未能重启用户模式服务。");
-                ScheduleReconnect();
+                if (started)
+                {
+                    _modeBusy = true;
+                    UpdateModeButtons();
+                    ScheduleReconnect();
+                }
             }
 
             _host.Refresh();
@@ -208,6 +325,8 @@ namespace EverDefault.App
             timer.Tick += (sender, args) =>
             {
                 timer.Stop();
+                _modeBusy = false;
+                UpdateModeButtons();
                 _host.Refresh();
             };
             timer.Start();
@@ -215,13 +334,19 @@ namespace EverDefault.App
 
         private void OnUninstallService(object sender, RoutedEventArgs e)
         {
-            if (!_host.Confirm("确定卸载 Windows 服务？\n卸载后将回退为用户模式（随登录运行，仅守护当前用户）。"))
+            if (_modeBusy)
+                return;
+
+            if (!_host.Confirm("确定卸载 Windows 服务？\n卸载后将回退为用户模式（随登录运行，仅守护当前用户）。",
+                    "卸载服务", false))
                 return;
 
             if (ServiceControl.UninstallService())
             {
                 _installedKnown = false;
-                ModeActionStatus.Text = "已请求卸载服务；完成后将以用户模式运行。";
+                _modeBusy = true;
+                UpdateModeButtons();
+                ModeActionStatus.Text = "正在卸载服务；完成后将以用户模式运行…";
                 ScheduleModeRefresh();
                 StartTemporaryAfterDelay();
                 _host.Refresh();
@@ -241,6 +366,7 @@ namespace EverDefault.App
             timer.Tick += (sender, args) =>
             {
                 timer.Stop();
+                _modeBusy = false;
                 RefreshModeSection(forceCheck: true);
                 _host.Refresh();
             };
@@ -295,7 +421,7 @@ namespace EverDefault.App
             ApplyToUi(settings);
 
             _loaded = true;
-            SaveButton.IsEnabled = true;
+            SaveButton.IsEnabled = false;
             StatusText.Text = "已载入当前设置。";
 
             _host.ApplyUserSettings(settings);
@@ -327,6 +453,8 @@ namespace EverDefault.App
 
             _dirty = false;
             DirtyText.Visibility = Visibility.Collapsed;
+            ValidateRetention();
+            SaveButton.IsEnabled = false;
         }
 
         private async void OnSave(object sender, RoutedEventArgs e)
@@ -334,16 +462,30 @@ namespace EverDefault.App
             await SaveAsync();
         }
 
+        public async Task<bool> SaveNowAsync()
+        {
+            if (!_loaded || !_serviceRunning)
+                return false;
+            if (!_dirty)
+                return true;
+            return await SaveAsync();
+        }
+
         private async Task<bool> SaveAsync()
         {
+            if (_saving)
+                return false;
+
             int retention;
-            if (!int.TryParse(RetentionBox.Text, out retention) || retention <= 0)
+            if (!ValidateRetention()
+                || !int.TryParse(RetentionBox.Text, out retention) || retention <= 0)
             {
-                StatusText.Text = "日志保留天数必须是大于 0 的整数。";
+                StatusText.Text = "请先修正标红的设置项。";
+                RetentionBox.Focus();
                 return false;
             }
 
-            var settings = _current ?? new AppSettings();
+            var settings = CopySettings(_current);
             settings.MonitoringEnabled = MonitoringBox.IsChecked == true;
             settings.RunAtStartup = StartupBox.IsChecked == true;
             settings.HideToTrayOnStartup = HideToTrayBox.IsChecked == true;
@@ -356,16 +498,31 @@ namespace EverDefault.App
             settings.CheckForUpdates = CheckUpdatesBox.IsChecked == true;
             settings.UpdateCheckInterval = (UpdateInterval)UpdateIntervalBox.SelectedValue;
 
-            var response = await _host.SendAsync(IpcProtocol.CommandSaveSettings, settings);
+            _saving = true;
+            SaveButton.IsEnabled = false;
+            StatusText.Text = "正在保存…";
+            IpcResponse response;
+            try
+            {
+                response = await _host.SendAsync(IpcProtocol.CommandSaveSettings, settings);
+            }
+            finally
+            {
+                _saving = false;
+            }
+
             if (!response.Success)
             {
                 StatusText.Text = "服务未运行，设置未保存：" + response.Error;
+                SaveButton.IsEnabled = _serviceRunning && _dirty;
                 return false;
             }
 
             StatusText.Text = "已保存设置。";
+            _current = settings;
             _dirty = false;
             DirtyText.Visibility = Visibility.Collapsed;
+            SaveButton.IsEnabled = false;
             _host.ApplyUserSettings(settings);
             _host.Refresh();
             return true;
@@ -381,7 +538,7 @@ namespace EverDefault.App
 
         private void OnReload(object sender, RoutedEventArgs e)
         {
-            if (_dirty && !_host.Confirm("放弃当前未保存的修改并重新载入？"))
+            if (_dirty && !_host.Confirm("放弃当前未保存的修改并重新载入？", "放弃修改", true))
                 return;
             LoadAsync();
         }
@@ -398,7 +555,8 @@ namespace EverDefault.App
                 {
                     UpdateStatusText.Text = "发现新版本 " + info.LatestTag;
                     if (_host.Confirm("发现新版本 " + info.LatestTag + "（当前 "
-                                      + UpdateChecker.CurrentVersion() + "）。\n\n是否打开发布页面？")
+                                      + UpdateChecker.CurrentVersion() + "）。\n\n是否打开发布页面？",
+                            "打开发布页", false)
                         && !string.IsNullOrEmpty(info.ReleaseUrl))
                     {
                         Process.Start(info.ReleaseUrl);
@@ -447,7 +605,8 @@ namespace EverDefault.App
 
         private async void OnClearLog(object sender, RoutedEventArgs e)
         {
-            if (!_host.Confirm("清空全部活动记录？\n这不会影响正在生效的保护规则。"))
+            if (!_host.Confirm("清空全部活动记录？此操作不可恢复。\n这不会影响正在生效的保护规则。",
+                    "清空记录", true))
                 return;
 
             var response = await _host.SendAsync(IpcProtocol.CommandClearLog);

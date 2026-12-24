@@ -21,8 +21,9 @@
 
         <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,12,0,0">
             <ComboBox x:Name="AppBox" Width="400" DisplayMemberPath="DisplayName"
+                      SelectionChanged="OnAppChanged"
                       ToolTip="检测到的已注册应用。" />
-            <Button Content="浏览..." Width="72" Margin="6,0,0,0" Click="OnBrowse"
+            <Button Content="浏览…" MinWidth="72" Margin="6,0,0,0" Click="OnBrowse"
                     ToolTip="列表里没有？直接选择应用的 exe。" />
             <Button x:Name="ScanButton" Content="扫描" Width="64" Margin="6,0,0,0" Click="OnScan" />
         </StackPanel>
@@ -36,7 +37,8 @@
                     <Button Content="全不选" Width="64" Click="OnSelectNone" />
                 </StackPanel>
             </Grid>
-            <ListBox x:Name="GroupList" SelectionMode="Extended">
+            <ListBox x:Name="GroupList" SelectionMode="Extended"
+                     SelectionChanged="OnGroupSelectionChanged">
                 <ListBox.ItemTemplate>
                     <DataTemplate>
                         <StackPanel Margin="0,3">
@@ -51,8 +53,8 @@
 
         <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
             <Button x:Name="ImportButton" Content="合并导入" Style="{StaticResource PrimaryButton}"
-                    Width="100" Margin="0,0,8,0" IsEnabled="False" IsDefault="True" Click="OnImport" />
-            <Button Content="取消" Width="80" IsCancel="True" />
+                    MinWidth="100" Margin="0,0,8,0" IsEnabled="False" IsDefault="True" Click="OnImport" />
+            <Button Content="取消" MinWidth="80" IsCancel="True" />
         </StackPanel>
     </Grid>
 </local:DialogWindow>

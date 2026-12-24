@@ -122,6 +122,7 @@
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
         <Border Grid.Row="0" Height="46" Background="{DynamicResource WindowBackgroundBrush}"
@@ -150,19 +151,21 @@
                                FontSize="{StaticResource FontSizeBody}" FontWeight="SemiBold"
                                Foreground="{DynamicResource TextPrimaryBrush}"
                                TextTrimming="CharacterEllipsis" Margin="0,0,12,0"
-                               Text="正在连接后台保护..." />
+                               Text="正在连接后台保护…" />
                 </DockPanel>
 
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Stretch">
-                    <Button x:Name="ExportButton" Style="{StaticResource AdaptiveIconButton}"
-                            Content="{DynamicResource IconExportContent}"
+                    <Button x:Name="ExportButton" Style="{StaticResource SubtleButton}"
+                            Content="导出备份"
+                            MinHeight="28" Padding="8,2" FontSize="{StaticResource FontSizeCaption}"
                             VerticalAlignment="Center" Margin="0,0,2,0"
                             shell:WindowChrome.IsHitTestVisibleInChrome="True"
                             AutomationProperties.Name="导出备份"
                             ToolTip="把当前全部保护导出为 JSON 备份。" Visibility="Collapsed"
                             Click="OnExport" />
-                    <Button x:Name="ImportButton" Style="{StaticResource AdaptiveIconButton}"
-                            Content="{DynamicResource IconImportContent}"
+                    <Button x:Name="ImportButton" Style="{StaticResource SubtleButton}"
+                            Content="导入备份"
+                            MinHeight="28" Padding="8,2" FontSize="{StaticResource FontSizeCaption}"
                             VerticalAlignment="Center" Margin="0,0,2,0"
                             shell:WindowChrome.IsHitTestVisibleInChrome="True"
                             AutomationProperties.Name="导入备份"
@@ -174,7 +177,7 @@
                             VerticalAlignment="Center" Margin="0,0,6,0"
                             shell:WindowChrome.IsHitTestVisibleInChrome="True"
                             AutomationProperties.Name="刷新状态"
-                            ToolTip="刷新状态" Click="OnRefresh" />
+                            ToolTip="刷新状态 (F5)" Click="OnRefresh" />
                     <Button Content="{DynamicResource WindowMinimizeContent}" Style="{StaticResource WindowButton}"
                             AutomationProperties.Name="最小化"
                             ToolTip="最小化" Click="OnMinimize" />
@@ -183,8 +186,8 @@
                             AutomationProperties.Name="最大化"
                             ToolTip="最大化" Click="OnMaximizeRestore" />
                     <Button Content="{DynamicResource WindowCloseContent}" Style="{StaticResource WindowCloseButton}"
-                            AutomationProperties.Name="关闭"
-                            ToolTip="关闭" Click="OnClose" />
+                            AutomationProperties.Name="关闭窗口"
+                            ToolTip="关闭窗口" Click="OnClose" />
                 </StackPanel>
             </Grid>
         </Border>
@@ -225,28 +228,32 @@
                                        Margin="10,2,0,6" />
 
                             <RadioButton x:Name="NavHome" Style="{StaticResource NavItem}"
-                                         GroupName="nav" Tag="home" Checked="OnNavChecked">
+                                         GroupName="nav" Tag="home" Checked="OnNavChecked"
+                                         AutomationProperties.Name="主页">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="&#xE80F;" Style="{StaticResource NavIcon}" />
                                     <TextBlock Text="主页" Style="{StaticResource NavLabel}" />
                                 </StackPanel>
                             </RadioButton>
                             <RadioButton x:Name="NavProtection" Style="{StaticResource NavItem}"
-                                         GroupName="nav" Tag="protection" Checked="OnNavChecked">
+                                         GroupName="nav" Tag="protection" Checked="OnNavChecked"
+                                         AutomationProperties.Name="我的保护">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="&#xE72E;" Style="{StaticResource NavIcon}" />
                                     <TextBlock Text="我的保护" Style="{StaticResource NavLabel}" />
                                 </StackPanel>
                             </RadioButton>
                             <RadioButton x:Name="NavActivity" Style="{StaticResource NavItem}"
-                                         GroupName="nav" Tag="activity" Checked="OnNavChecked">
+                                         GroupName="nav" Tag="activity" Checked="OnNavChecked"
+                                         AutomationProperties.Name="活动">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="&#xE81C;" Style="{StaticResource NavIcon}" />
                                     <TextBlock Text="活动" Style="{StaticResource NavLabel}" />
                                 </StackPanel>
                             </RadioButton>
                             <RadioButton x:Name="NavSettings" Style="{StaticResource NavItem}"
-                                         GroupName="nav" Tag="settings" Checked="OnNavChecked">
+                                         GroupName="nav" Tag="settings" Checked="OnNavChecked"
+                                         AutomationProperties.Name="设置">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="&#xE713;" Style="{StaticResource NavIcon}" />
                                     <TextBlock Text="设置" Style="{StaticResource NavLabel}" />
@@ -258,20 +265,24 @@
                                        FontWeight="SemiBold" FontSize="{StaticResource FontSizeBody}" Visibility="Collapsed" />
                             <RadioButton x:Name="NavDefaultApp" Content="默认应用"
                                          Style="{StaticResource NavSubItem}" GroupName="nav"
-                                         Tag="rule:DefaultApp" Checked="OnNavChecked" Visibility="Collapsed" />
+                                         Tag="rule:DefaultApp" Checked="OnNavChecked" Visibility="Collapsed"
+                                         AutomationProperties.Name="默认应用规则" />
                             <RadioButton x:Name="NavNameSpace" Content="此电脑"
                                          Style="{StaticResource NavSubItem}" GroupName="nav"
-                                         Tag="rule:NameSpace" Checked="OnNavChecked" Visibility="Collapsed" />
+                                         Tag="rule:NameSpace" Checked="OnNavChecked" Visibility="Collapsed"
+                                         AutomationProperties.Name="此电脑规则" />
                             <RadioButton x:Name="NavCustom" Content="自定义注册表"
                                          Style="{StaticResource NavSubItem}" GroupName="nav"
-                                         Tag="rule:CustomRegistry" Checked="OnNavChecked" Visibility="Collapsed" />
+                                         Tag="rule:CustomRegistry" Checked="OnNavChecked" Visibility="Collapsed"
+                                         AutomationProperties.Name="自定义注册表规则" />
                         </StackPanel>
                     </ScrollViewer>
 
                     <Border Grid.Row="1" BorderBrush="{DynamicResource BorderSoftBrush}"
                             BorderThickness="0,1,0,0" Padding="8,8">
                         <RadioButton x:Name="NavAbout" Style="{StaticResource NavItem}"
-                                     GroupName="nav" Tag="about" Checked="OnNavChecked">
+                                     GroupName="nav" Tag="about" Checked="OnNavChecked"
+                                     AutomationProperties.Name="关于">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="&#xE946;" Style="{StaticResource NavIcon}" />
                                 <TextBlock Text="关于" Style="{StaticResource NavLabel}" />
@@ -284,36 +295,33 @@
             <Grid Grid.Column="1" x:Name="PageHost" Margin="20,18" />
         </Grid>
 
-        <Border x:Name="ToastBanner" Grid.Row="0" Grid.RowSpan="3" Panel.ZIndex="20"
-                HorizontalAlignment="Right" VerticalAlignment="Bottom"
-                Margin="0,0,24,24" MaxWidth="460" Padding="14,10"
-                CornerRadius="{StaticResource RadiusCard}"
+        <Border x:Name="ToastBanner" Grid.Row="3"
                 Background="{DynamicResource SurfaceAltBrush}"
-                BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1"
+                BorderBrush="{DynamicResource AccentBrush}" BorderThickness="0,1,0,0"
+                Padding="14,8"
                 Visibility="Collapsed"
                 MouseEnter="OnToastMouseEnter" MouseLeave="OnToastMouseLeave">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <TextBlock x:Name="ToastText" TextWrapping="Wrap" VerticalAlignment="Center"
-                           FontSize="{StaticResource FontSizeBody}"
-                           Foreground="{DynamicResource TextPrimaryBrush}" />
-                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top"
+            <DockPanel LastChildFill="True">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"
                             Margin="12,0,0,0">
                     <Button Content="复制" Style="{StaticResource SubtleButton}"
-                            MinWidth="44" MinHeight="0" Padding="8,2"
+                            MinWidth="52" MinHeight="28" Padding="10,2"
                             FontSize="{StaticResource FontSizeCaption}"
                             AutomationProperties.Name="复制提示内容"
                             ToolTip="复制提示内容" Click="OnToastCopy" />
                     <Button Content="关闭" Style="{StaticResource SubtleButton}"
-                            MinWidth="44" MinHeight="0" Padding="8,2" Margin="4,0,0,0"
+                            MinWidth="52" MinHeight="28" Padding="10,2" Margin="4,0,0,0"
                             FontSize="{StaticResource FontSizeCaption}"
                             AutomationProperties.Name="关闭提示"
                             ToolTip="关闭提示" Click="OnToastClose" />
                 </StackPanel>
-            </Grid>
+                <TextBlock x:Name="ToastIcon" DockPanel.Dock="Left" Style="{StaticResource IconGlyph}"
+                           FontSize="14" VerticalAlignment="Center" Margin="0,0,8,0" />
+                <TextBlock x:Name="ToastText" TextWrapping="Wrap" VerticalAlignment="Center"
+                           FontSize="{StaticResource FontSizeBody}"
+                           Foreground="{DynamicResource TextPrimaryBrush}"
+                           AutomationProperties.LiveSetting="Polite" />
+            </DockPanel>
         </Border>
         </Grid>
     </Border>

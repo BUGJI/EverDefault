@@ -24,7 +24,7 @@ namespace EverDefault.App
                 : ServiceControl.StartTemporary();
 
             if (!started && installed && File.Exists(ServiceControl.ServiceExePath)
-                && host.Confirm("启动后台保护需要管理员权限，是否继续？"))
+                && host.Confirm("启动后台保护需要管理员权限，是否继续？", "继续", false))
             {
                 started = ServiceControl.StartInstalledElevated();
             }

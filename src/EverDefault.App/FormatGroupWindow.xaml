@@ -32,7 +32,7 @@
                     <Button Content="全选" Width="56" HorizontalAlignment="Right"
                             Click="OnSelectAllGroups" />
                 </Grid>
-                <ListBox x:Name="GroupList" SelectionMode="Extended">
+                <ListBox x:Name="GroupList" SelectionMode="Extended" SelectionChanged="OnInputChanged">
                     <ListBox.ItemTemplate>
                         <DataTemplate>
                             <StackPanel Margin="0,3">
@@ -50,8 +50,9 @@
                     <TextBlock Text="目标应用" Style="{StaticResource SectionHeader}" />
                     <StackPanel Orientation="Horizontal">
                         <ComboBox x:Name="AppBox" Width="360" DisplayMemberPath="DisplayName"
+                                  SelectionChanged="OnInputChanged"
                                   ToolTip="检测到的已注册应用。" />
-                        <Button Content="浏览..." Width="72" Margin="6,0,0,0" Click="OnBrowse"
+                        <Button Content="浏览…" MinWidth="72" Margin="6,0,0,0" Click="OnBrowse"
                                 ToolTip="列表里没有？直接选择应用的 exe。" />
                         <Button x:Name="ScanButton" Content="扫描" Width="64" Margin="6,0,0,0" Click="OnScan" />
                     </StackPanel>
@@ -74,8 +75,8 @@
 
         <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
             <Button x:Name="ApplyButton" Content="生成规则" Style="{StaticResource PrimaryButton}"
-                    Width="100" Margin="0,0,8,0" IsEnabled="False" IsDefault="True" Click="OnApply" />
-            <Button Content="取消" Width="80" IsCancel="True" />
+                    MinWidth="100" Margin="0,0,8,0" IsEnabled="False" IsDefault="True" Click="OnApply" />
+            <Button Content="取消" MinWidth="80" IsCancel="True" />
         </StackPanel>
     </Grid>
 </local:DialogWindow>

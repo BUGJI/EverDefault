@@ -56,6 +56,7 @@ namespace EverDefault.App
         private Dictionary<string, string> _extToProgId =
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private List<GroupPlan> _plans = new List<GroupPlan>();
+        private bool _initialized;
 
         public FormatGroupWindow()
         {
@@ -70,6 +71,18 @@ namespace EverDefault.App
                 AppBox.SelectedIndex = 0;
             if (FormatGroups.All.Count > 0)
                 GroupList.SelectedIndex = 0;
+            _initialized = true;
+        }
+
+        private void OnInputChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (!_initialized)
+                return;
+
+            _plans = new List<GroupPlan>();
+            PreviewList.ItemsSource = null;
+            ApplyButton.IsEnabled = false;
+            StatusText.Text = "已更改分组或应用，请重新点“扫描”。";
         }
 
         /// <summary>Grouped rules to create, filled when the user confirms.</summary>
@@ -114,6 +127,7 @@ namespace EverDefault.App
             ScanButton.IsEnabled = false;
             ApplyButton.IsEnabled = false;
             PreviewList.ItemsSource = null;
+            _plans = new List<GroupPlan>();
             StatusText.Text = "正在扫描 " + app.ExeName + " ...";
 
             List<FormatGroup> scanned;
@@ -129,6 +143,16 @@ namespace EverDefault.App
             }
 
             ScanButton.IsEnabled = true;
+
+            var currentGroups = GroupList.SelectedItems.Cast<FormatGroupPreset>().ToList();
+            var currentApp = AppBox.SelectedItem as AppInfo;
+            if (!ReferenceEquals(currentApp, app)
+                || !currentGroups.SequenceEqual(groups))
+            {
+                StatusText.Text = "扫描期间更改了分组或应用，请重新点“扫描”。";
+                return;
+            }
+
             _extToProgId = AppFormats.FlattenByExtension(scanned);
             _plans = BuildPlans(groups);
 
@@ -149,6 +173,13 @@ namespace EverDefault.App
             if (app == null)
             {
                 StatusText.Text = "请先选择应用。";
+                return;
+            }
+
+            if (_plans.Count == 0)
+            {
+                StatusText.Text = "请先点“扫描”生成预览。";
+                ApplyButton.IsEnabled = false;
                 return;
             }
 

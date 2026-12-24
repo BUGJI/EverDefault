@@ -12,15 +12,17 @@ namespace EverDefault.App.Services
     {
         private readonly Border _banner;
         private readonly TextBlock _text;
+        private readonly TextBlock _icon;
         private readonly Func<string, Brush> _resource;
         private readonly Queue<ToastMessage> _queue = new Queue<ToastMessage>();
         private readonly DispatcherTimer _timer = new DispatcherTimer();
         private ToastMessage _current;
 
-        public ToastPresenter(Border banner, TextBlock text, Func<string, Brush> resource)
+        public ToastPresenter(Border banner, TextBlock text, Func<string, Brush> resource, TextBlock icon = null)
         {
             _banner = banner;
             _text = text;
+            _icon = icon;
             _resource = resource;
 
             _timer.Tick += (sender, args) => Hide();
@@ -79,6 +81,12 @@ namespace EverDefault.App.Services
                 message.Warning ? "WarningSubtleBrush" : "SurfaceAltBrush", Brushes.Transparent);
             _banner.BorderBrush = Resource(
                 message.Warning ? "WarningBrush" : "AccentBrush", Brushes.Gray);
+            if (_icon != null)
+            {
+                _icon.Text = message.Warning ? "\uE7BA" : "\uE73E";
+                _icon.Foreground = Resource(
+                    message.Warning ? "WarningBrush" : "SuccessBrush", Brushes.Gray);
+            }
             _banner.Visibility = Visibility.Visible;
 
             RestartTimer();

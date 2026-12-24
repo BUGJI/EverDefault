@@ -1,27 +1,71 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Windows.Media;
 using EverDefault.Core.Model;
 using EverDefault.Registry.Associations;
 
 namespace EverDefault.App
 {
     /// <summary>A friendly, app-centric view over one or more underlying rules.</summary>
-    public sealed class ProtectionItem
+    public sealed class ProtectionItem : ObservableObject
     {
+        private bool _enabled;
+        private bool _paused;
+        private string _statusText;
+        private string _statusShort;
+        private ImageSource _iconSource;
+
         public string Title { get; set; }
 
         public string Subtitle { get; set; }
 
         public string ModuleText { get; set; }
 
-        public string StatusText { get; set; }
+        public ImageSource IconSource
+        {
+            get { return _iconSource; }
+            set
+            {
+                if (Set(ref _iconSource, value))
+                    OnPropertyChanged("HasIcon");
+            }
+        }
+
+        public bool HasIcon
+        {
+            get { return _iconSource != null; }
+        }
+
+        public string StatusText
+        {
+            get { return _statusText; }
+            set { Set(ref _statusText, value); }
+        }
+
+        public string StatusShort
+        {
+            get { return _statusShort; }
+            set { Set(ref _statusShort, value); }
+        }
 
         public string Glyph { get; set; }
 
-        public bool Enabled { get; set; }
+        public bool Enabled
+        {
+            get { return _enabled; }
+            set { Set(ref _enabled, value); }
+        }
 
-        public bool Paused { get; set; }
+        public bool Paused
+        {
+            get { return _paused; }
+            set
+            {
+                if (Set(ref _paused, value))
+                    OnPropertyChanged("PauseMenuText");
+            }
+        }
 
         public string PauseMenuText
         {
@@ -63,7 +107,7 @@ namespace EverDefault.App
                 {
                     item = new ProtectionItem
                     {
-                        Title = Blank(rule.AppName) ?? Blank(rule.ProgId) ?? key,
+                        Title = FriendlyTitle(Blank(rule.AppName) ?? Blank(rule.ProgId) ?? key),
                         ModuleText = "默认应用",
                         Glyph = "\uE8B7",
                         Module = RuleModule.DefaultApp,
@@ -80,6 +124,12 @@ namespace EverDefault.App
 
             foreach (var item in appGroups.Values)
                 ApplyDefaultAppDetails(item);
+
+            foreach (var item in appGroups.Values)
+            {
+                if (!string.IsNullOrWhiteSpace(item.AppPath))
+                    item.IconSource = AppIcons.Load(item.AppPath);
+            }
 
             foreach (var rule in all.Where(r => r.Module == RuleModule.NameSpace))
             {
@@ -259,14 +309,21 @@ namespace EverDefault.App
             item.Subtitle = parts.Count == 0 ? "未指定保护范围" : "打开 " + string.Join(" 和 ", parts);
         }
 
-        private static void ApplyStatus(ProtectionItem item)
+        public static void ApplyStatus(ProtectionItem item)
         {
+            if (item == null)
+                return;
+
             var now = DateTime.UtcNow;
             item.Enabled = item.Rules.Any(r => r.Enabled);
-            item.Paused = item.Rules.Any(r => r.PausedUntilUtc.HasValue && r.PausedUntilUtc.Value > now);
+            var paused = item.Rules.Any(r => r.PausedUntilUtc.HasValue && r.PausedUntilUtc.Value > now);
+            item.Paused = item.Enabled && paused;
 
             if (!item.Enabled)
+            {
                 item.StatusText = "已停用";
+                item.StatusShort = "已停用";
+            }
             else if (item.Paused)
             {
                 var until = item.Rules
@@ -275,10 +332,12 @@ namespace EverDefault.App
                     .Max()
                     .ToLocalTime();
                 item.StatusText = "已暂停，将在 " + until.ToString("HH:mm") + " 恢复";
+                item.StatusShort = "已暂停至 " + until.ToString("HH:mm");
             }
             else
             {
                 item.StatusText = "保护中";
+                item.StatusShort = "保护中";
             }
         }
 
@@ -326,6 +385,17 @@ namespace EverDefault.App
                 return "邮件链接";
 
             return protocols.Count == 1 ? protocols[0] + " 链接" : protocols.Count + " 个链接类型";
+        }
+
+        private static string FriendlyTitle(string title)
+        {
+            if (string.IsNullOrWhiteSpace(title))
+                return "默认应用";
+
+            var text = title.Trim();
+            if (text.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && text.Length > 4)
+                return text.Substring(0, text.Length - 4);
+            return text;
         }
 
         private static string Blank(string value)

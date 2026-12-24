@@ -650,7 +650,7 @@ namespace EverDefault.App
                                   + "依据：" + option.Evidence + "\n"
                                   + "位置：" + option.Detail + "\n\n"
                                   + "移除后可以在备份中恢复。";
-                    if (_host == null || !_host.Confirm(message))
+                    if (_host == null || !_host.Confirm(message, "确认移除", true))
                     {
                         option.IsSelected = false;
                         check.IsChecked = false;
@@ -792,7 +792,8 @@ namespace EverDefault.App
 
             if (!_host.Confirm(
                 "恢复最近一次清理？\n\n"
-                + "如果对应的清理规则仍在启用，恢复后可能会被再次移除。"))
+                + "如果对应的清理规则仍在启用，恢复后可能会被再次移除。",
+                "恢复", false))
                 return;
 
             IpcResponse response;

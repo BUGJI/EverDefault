@@ -18,7 +18,7 @@
             <Button x:Name="CancelButton" Content="取消" Style="{StaticResource SubtleButton}"
                     MinWidth="84" IsCancel="True" Click="OnCancel" />
             <Button x:Name="ConfirmButton" Content="确定" Style="{StaticResource PrimaryButton}"
-                    MinWidth="84" Margin="8,0,0,0" Click="OnConfirm" />
+                    MinWidth="84" Margin="8,0,0,0" IsDefault="True" Click="OnConfirm" />
         </StackPanel>
     </StackPanel>
 </local:DialogWindow>

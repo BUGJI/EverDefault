@@ -57,7 +57,7 @@ namespace EverDefault.App
                 CurrentText.Text = string.Empty;
                 ProtectButton.IsEnabled = false;
                 Preview.ShowMessage("\uE8B7", "还没有选择文件类型",
-                    "输入 .pdf 这样的扩展名，或点“选择文件...”。", string.Empty);
+                    "输入 .pdf 这样的扩展名，或点“选择文件…”。", string.Empty);
                 return;
             }
 

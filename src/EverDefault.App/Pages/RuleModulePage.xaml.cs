@@ -11,7 +11,7 @@ using EverDefault.Ipc;
 namespace EverDefault.App
 {
     /// <summary>One rule category: the list on the left and an inline editor on the right.</summary>
-    public partial class RuleModulePage : UserControl, IAppPage
+    public partial class RuleModulePage : UserControl, IAppPage, INavigationGuard
     {
         private readonly IAppHost _host;
         private readonly RuleModule _module;
@@ -141,11 +141,17 @@ namespace EverDefault.App
             if (!_serviceRunning)
                 EmptyHint.Text = "后台服务未运行，无法读取规则。";
             else if (_allRows.Count == 0)
-                EmptyHint.Text = "还没有规则。点『新建』创建第一条，或在『更多』中体验测试规则。";
+                EmptyHint.Text = _module == RuleModule.DefaultApp
+                    ? "还没有默认应用规则。点“新建”创建第一条，或点“更多…”从分组/应用格式导入。"
+                    : "还没有规则。点“新建”创建第一条" + (_module == RuleModule.CustomRegistry ? "，或在“更多…”中创建测试规则。" : "。");
             else if (filtered.Count == 0)
                 EmptyHint.Text = "没有匹配的规则，试试其他关键词或筛选条件。";
             else
                 EmptyHint.Text = string.Empty;
+
+            EmptyHint.Visibility = string.IsNullOrEmpty(EmptyHint.Text)
+                ? Visibility.Collapsed
+                : Visibility.Visible;
         }
 
         private bool Matches(RuleRow row)
@@ -192,12 +198,43 @@ namespace EverDefault.App
             Editor.CanSave = _serviceRunning;
         }
 
+        public bool HasUnsavedChanges
+        {
+            get { return Editor != null && Editor.IsDirty; }
+        }
+
+        public void DiscardUnsavedChanges()
+        {
+            if (Editor.IsNewDraft && !_selectedId.HasValue)
+            {
+                Editor.Clear();
+                UpdateButtons();
+                return;
+            }
+
+            ResetEditorToSaved();
+        }
+
         private bool ConfirmDiscard(string action)
         {
             if (!Editor.IsDirty)
                 return true;
 
-            return _host.Confirm("当前规则有未保存的修改，" + action + "将丢失这些修改。是否继续？");
+            return _host.Confirm("当前规则有未保存的修改，" + action + "将丢失这些修改。是否继续？",
+                "放弃修改", true);
+        }
+
+        private void ResetEditorToSaved()
+        {
+            var row = CurrentRule();
+            if (row != null)
+                Editor.LoadRule(row.Rule);
+            else if (Editor.IsNewDraft)
+                Editor.BeginNew();
+            else
+                Editor.Clear();
+
+            UpdateButtons();
         }
 
         private void OnSelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -256,7 +293,8 @@ namespace EverDefault.App
                 return;
             }
 
-            if (!_host.Confirm("删除规则 \"" + current.Name + "\"？删除后不再保护它的目标。"))
+            if (!_host.Confirm("删除规则「" + current.Name + "」？删除后不再保护它的目标。",
+                    "删除规则", true))
                 return;
 
             var response = await _host.SendAsync(IpcProtocol.CommandDeleteRule, current.Rule.Id.ToString());
@@ -344,15 +382,11 @@ namespace EverDefault.App
 
         private void OnEditorReset(object sender, EventArgs e)
         {
-            var row = CurrentRule();
-            if (row != null)
-                Editor.LoadRule(row.Rule);
-            else if (Editor.IsNewDraft)
-                Editor.BeginNew();
-            else
-                Editor.Clear();
+            if (Editor.IsDirty
+                && !_host.Confirm("放弃当前未保存的修改并恢复为已保存内容？", "放弃修改", true))
+                return;
 
-            UpdateButtons();
+            ResetEditorToSaved();
         }
 
         private async void OnChangeApp(object sender, RoutedEventArgs e)

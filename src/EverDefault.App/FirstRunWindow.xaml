@@ -13,6 +13,7 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
         <StackPanel Grid.Row="0" Orientation="Horizontal">
@@ -30,7 +31,17 @@
 
         <ScrollViewer Grid.Row="1" Margin="0,16,0,0" VerticalScrollBarVisibility="Auto">
             <StackPanel>
-                <TextBlock Text="建议保护这些" Style="{StaticResource SectionHeader}" />
+                <Grid>
+                    <TextBlock Text="建议保护这些" Style="{StaticResource SectionHeader}" VerticalAlignment="Center" />
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,0,6">
+                        <Button Content="全选" Style="{StaticResource SubtleButton}"
+                                MinWidth="56" MinHeight="28" Padding="8,2"
+                                FontSize="{StaticResource FontSizeCaption}" Click="OnSelectAll" />
+                        <Button Content="全不选" Style="{StaticResource SubtleButton}"
+                                MinWidth="56" MinHeight="28" Padding="8,2" Margin="4,0,0,0"
+                                FontSize="{StaticResource FontSizeCaption}" Click="OnSelectNone" />
+                    </StackPanel>
+                </Grid>
                 <TextBlock Style="{StaticResource HintText}" Margin="0,0,0,10"
                            Text="已经按你当前的选择预填好了，取消勾选可以跳过。" />
 
@@ -39,7 +50,8 @@
                         <DataTemplate>
                             <Border Style="{StaticResource CardPanel}" Margin="0,0,0,8" Padding="12">
                                 <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}"
-                                          IsEnabled="{Binding Available}">
+                                          IsEnabled="{Binding Available}"
+                                          Click="OnRecommendationToggled">
                                     <StackPanel>
                                         <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="{StaticResource FontSizeSection}" />
                                         <TextBlock Text="{Binding Detail}" FontSize="{StaticResource FontSizeCaption}"
@@ -50,30 +62,31 @@
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
-
-                <Border Style="{StaticResource CardPanel}" Margin="0,6,0,0">
-                    <StackPanel>
-                        <TextBlock Text="开机自动保护" Style="{StaticResource SectionHeader}" />
-                        <CheckBox x:Name="StartupCheck" Content="随系统启动，登录后自动保护"
-                                  Margin="0,6,0,0" />
-                        <TextBlock x:Name="ServiceText" Style="{StaticResource HintText}" Margin="0,4,0,0" />
-                        <Button x:Name="StartServiceButton" Content="启动后台保护"
-                                Style="{StaticResource SubtleButton}" MinWidth="118"
-                                HorizontalAlignment="Left" Margin="0,8,0,0"
-                                Visibility="Collapsed" Click="OnStartService" />
-                    </StackPanel>
-                </Border>
             </StackPanel>
         </ScrollViewer>
 
-        <Grid Grid.Row="2" Margin="0,16,0,0">
+        <Border Grid.Row="2" Style="{StaticResource CardPanel}" Margin="0,12,0,0">
+            <StackPanel>
+                <TextBlock Text="开机自动保护" Style="{StaticResource SectionHeader}" />
+                <CheckBox x:Name="StartupCheck" Content="随系统启动，登录后自动保护"
+                          Margin="0,6,0,0" />
+                <TextBlock x:Name="ServiceText" Style="{StaticResource HintText}" Margin="0,4,0,0" />
+                <Button x:Name="StartServiceButton" Content="启动后台保护"
+                        Style="{StaticResource SubtleButton}" MinWidth="118"
+                        HorizontalAlignment="Left" Margin="0,8,0,0"
+                        Visibility="Collapsed" Click="OnStartService" />
+            </StackPanel>
+        </Border>
+
+        <Grid Grid.Row="3" Margin="0,16,0,0">
             <TextBlock x:Name="StatusText" Style="{StaticResource HintText}" VerticalAlignment="Center"
                        TextWrapping="Wrap" Margin="0,0,190,0" />
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                 <Button x:Name="StartButton" Content="开始保护" Style="{StaticResource PrimaryButton}"
-                        Width="112" Margin="0,0,8,0" IsDefault="True" Click="OnStart" />
+                        MinWidth="112" Margin="0,0,8,0" IsDefault="True"
+                        ToolTipService.ShowOnDisabled="True" Click="OnStart" />
                 <Button x:Name="SkipButton" Content="跳过" Style="{StaticResource SubtleButton}"
-                        Width="80" IsCancel="True" Click="OnSkip" />
+                        MinWidth="80" Click="OnSkip" />
             </StackPanel>
         </Grid>
     </Grid>

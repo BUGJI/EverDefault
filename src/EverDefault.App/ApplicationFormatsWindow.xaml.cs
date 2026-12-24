@@ -11,6 +11,7 @@ namespace EverDefault.App
     {
         private readonly List<AppInfo> _apps = new List<AppInfo>();
         private AppInfo _scannedApp;
+        private bool _initialized;
 
         public ApplicationFormatsWindow()
         {
@@ -21,6 +22,32 @@ namespace EverDefault.App
             AppBox.ItemsSource = _apps;
             if (_apps.Count > 0)
                 AppBox.SelectedIndex = 0;
+            _initialized = true;
+        }
+
+        private void OnAppChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (!_initialized)
+                return;
+
+            _scannedApp = null;
+            GroupList.ItemsSource = null;
+            ImportButton.IsEnabled = false;
+            StatusText.Text = "已更改应用，请重新点“扫描”。";
+        }
+
+        private void OnGroupSelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (!_initialized)
+                return;
+
+            if (GroupList.ItemsSource == null)
+            {
+                ImportButton.IsEnabled = false;
+                return;
+            }
+
+            ImportButton.IsEnabled = GroupList.SelectedItems.Count > 0 && _scannedApp != null;
         }
 
         /// <summary>Rules to create, filled when the user confirms.</summary>
@@ -49,7 +76,7 @@ namespace EverDefault.App
             ScanButton.IsEnabled = false;
             ImportButton.IsEnabled = false;
             GroupList.ItemsSource = null;
-            _scannedApp = app;
+            _scannedApp = null;
             StatusText.Text = "正在扫描 " + app.ExeName + " ...";
 
             List<FormatGroup> groups;
@@ -65,6 +92,14 @@ namespace EverDefault.App
             }
 
             ScanButton.IsEnabled = true;
+
+            if (!ReferenceEquals(AppBox.SelectedItem, app))
+            {
+                StatusText.Text = "扫描期间更改了应用，请重新点“扫描”。";
+                return;
+            }
+
+            _scannedApp = app;
             GroupList.ItemsSource = groups;
             foreach (var group in groups)
                 GroupList.SelectedItems.Add(group);
@@ -97,9 +132,12 @@ namespace EverDefault.App
         private void OnImport(object sender, RoutedEventArgs e)
         {
             var selected = GroupList.SelectedItems.Cast<FormatGroup>().ToList();
-            if (selected.Count == 0)
+            if (selected.Count == 0 || _scannedApp == null)
             {
-                StatusText.Text = "请至少选择一个分组。";
+                StatusText.Text = _scannedApp == null
+                    ? "请先选择应用并点“扫描”。"
+                    : "请至少选择一个分组。";
+                ImportButton.IsEnabled = false;
                 return;
             }
 

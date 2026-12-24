@@ -2,10 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using EverDefault.App.Services;
@@ -30,12 +32,14 @@ namespace EverDefault.App
         private readonly BackupService _backup;
         private readonly UpdateService _updates;
         private readonly ToastPresenter _toasts;
+        private TrayIconHost _tray;
 
         private bool _refreshing;
         private bool _serviceRunning;
         private bool _settingsLoaded;
         private bool _reloadRequested;
         private bool _onboardingShown;
+        private bool _suppressNav;
         private string _currentPageKey = "home";
         private RefreshSnapshot _lastSnapshot;
         private AppSettings _lastSettings;
@@ -48,8 +52,8 @@ namespace EverDefault.App
 
             _polling = new StatusPollingService(_client);
             _backup = new BackupService(this, this, () => _timer.Stop(), () => _timer.Start());
-            _updates = new UpdateService(this, () => IsVisible);
-            _toasts = new ToastPresenter(ToastBanner, ToastText, key => TryFindResource(key) as Brush);
+            _updates = new UpdateService(this, () => IsVisible, this);
+            _toasts = new ToastPresenter(ToastBanner, ToastText, key => TryFindResource(key) as Brush, ToastIcon);
 
             _homePage = new HomePage(this);
             _protectionPage = new ProtectionPage(this);
@@ -97,6 +101,89 @@ namespace EverDefault.App
         public bool ServiceRunning
         {
             get { return _serviceRunning; }
+        }
+
+        /// <summary>Called once the tray host exists so pages can read and edit the close behavior.</summary>
+        public void AttachTray(TrayIconHost tray)
+        {
+            _tray = tray;
+        }
+
+        public bool CloseToTray
+        {
+            get { return _tray == null || _tray.CloseToTray; }
+            set
+            {
+                if (_tray != null)
+                    _tray.CloseToTray = value;
+            }
+        }
+
+        /// <summary>
+        /// Brings the main window back when another launch asks the running instance to show itself
+        /// (for example after the window was hidden to the tray).
+        /// </summary>
+        public void ShowFromTray()
+        {
+            if (!IsVisible)
+                Show();
+            if (WindowState == WindowState.Minimized)
+                WindowState = WindowState.Normal;
+
+            Activate();
+            if (!IsActive)
+            {
+                // A brief topmost flip plus AttachThreadInput is the reliable way for a
+                // background process to raise its window when Windows blocks activation.
+                var wasTopmost = Topmost;
+                Topmost = true;
+                Topmost = wasTopmost;
+                Activate();
+                ForceForeground();
+            }
+        }
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+        [DllImport("user32.dll")]
+        private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool attach);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("kernel32.dll")]
+        private static extern uint GetCurrentThreadId();
+
+        private void ForceForeground()
+        {
+            var handle = new WindowInteropHelper(this).Handle;
+            if (handle == IntPtr.Zero)
+                return;
+
+            var foreground = GetForegroundWindow();
+            uint ignored;
+            var foregroundThread = foreground == IntPtr.Zero
+                ? 0
+                : GetWindowThreadProcessId(foreground, out ignored);
+            var currentThread = GetCurrentThreadId();
+            var attached = false;
+            try
+            {
+                if (foregroundThread != 0 && foregroundThread != currentThread)
+                    attached = AttachThreadInput(currentThread, foregroundThread, true);
+
+                SetForegroundWindow(handle);
+                Activate();
+            }
+            finally
+            {
+                if (attached)
+                    AttachThreadInput(currentThread, foregroundThread, false);
+            }
         }
 
         private void AddPage(string key, UIElement page)
@@ -158,25 +245,32 @@ namespace EverDefault.App
             if (string.IsNullOrWhiteSpace(pageKey))
                 return;
 
-            RadioButton target = null;
-            switch (pageKey)
-            {
-                case "home": target = NavHome; break;
-                case "protection": target = NavProtection; break;
-                case "activity": target = NavActivity; break;
-                case "settings": target = NavSettings; break;
-                case "about": target = NavAbout; break;
-                case "rule:DefaultApp": target = NavDefaultApp; break;
-                case "rule:NameSpace": target = NavNameSpace; break;
-                case "rule:CustomRegistry": target = NavCustom; break;
-            }
-
+            var target = FindNavButton(pageKey);
             if (target != null)
                 target.IsChecked = true;
         }
 
+        private RadioButton FindNavButton(string pageKey)
+        {
+            switch (pageKey)
+            {
+                case "home": return NavHome;
+                case "protection": return NavProtection;
+                case "activity": return NavActivity;
+                case "settings": return NavSettings;
+                case "about": return NavAbout;
+                case "rule:DefaultApp": return NavDefaultApp;
+                case "rule:NameSpace": return NavNameSpace;
+                case "rule:CustomRegistry": return NavCustom;
+                default: return null;
+            }
+        }
+
         private void OnNavChecked(object sender, RoutedEventArgs e)
         {
+            if (_suppressNav)
+                return;
+
             var button = sender as RadioButton;
             if (button == null)
                 return;
@@ -184,6 +278,35 @@ namespace EverDefault.App
             var key = button.Tag as string;
             if (key == null || !_pages.ContainsKey(key))
                 return;
+
+            if (!string.Equals(key, _currentPageKey, StringComparison.OrdinalIgnoreCase))
+            {
+                UIElement currentPage;
+                INavigationGuard guard = null;
+                if (_pages.TryGetValue(_currentPageKey, out currentPage))
+                    guard = currentPage as INavigationGuard;
+
+                if (guard != null && guard.HasUnsavedChanges)
+                {
+                    if (!Confirm("当前页面有未保存的修改，离开前是否放弃这些修改？", "放弃修改", true))
+                    {
+                        _suppressNav = true;
+                        try
+                        {
+                            var previous = FindNavButton(_currentPageKey);
+                            if (previous != null)
+                                previous.IsChecked = true;
+                        }
+                        finally
+                        {
+                            _suppressNav = false;
+                        }
+                        return;
+                    }
+
+                    guard.DiscardUnsavedChanges();
+                }
+            }
 
             foreach (var pair in _pages)
                 pair.Value.Visibility = pair.Key == key ? Visibility.Visible : Visibility.Collapsed;
@@ -278,7 +401,7 @@ namespace EverDefault.App
                 else
                 {
                     SetStatus(
-                        "保护中 · " + count + " 项 · 已拦截 " + status.BlockedCount + " 次",
+                        "保护中 · " + count + " 项",
                         "SuccessBrush");
                     trayState = TrayProtectionState.Active;
                 }
@@ -436,6 +559,11 @@ namespace EverDefault.App
 
             var window = new FirstRunWindow(this, settings, existing) { Owner = this };
             window.ShowDialog();
+
+            // Closing the wizard with the title-bar X means "later", not "already configured".
+            if (!window.Completed)
+                return;
+
             OnboardingState.MarkCompleted();
 
             if (!settings.OnboardingCompleted)
@@ -462,22 +590,30 @@ namespace EverDefault.App
 
         public bool ConfirmExit()
         {
-            return _settingsPage == null
-                   || !_settingsPage.HasUnsavedChanges
-                   || Confirm("设置页还有未保存的修改，退出后会丢失。\n\n仍要退出吗？");
+            var hasUnsaved = _pages.Values
+                .OfType<INavigationGuard>()
+                .Any(guard => guard.HasUnsavedChanges);
+            return !hasUnsaved
+                   || Confirm("当前页面还有未保存的修改，退出后会丢失。\n\n仍要退出吗？", "仍要退出", true);
         }
 
         public void OpenRuleById(Guid? ruleId)
         {
-            Navigate("activity");
-            _activityPage.Highlight(ruleId);
-
-            if (_lastSnapshot == null || _lastSnapshot.Rules == null || !ruleId.HasValue)
+            if (!ruleId.HasValue)
+            {
+                Navigate("activity");
                 return;
+            }
 
-            var row = _lastSnapshot.Rules.FirstOrDefault(r => r.Rule.Id == ruleId.Value);
+            var row = _lastSnapshot == null || _lastSnapshot.Rules == null
+                ? null
+                : _lastSnapshot.Rules.FirstOrDefault(r => r.Rule.Id == ruleId.Value);
             if (row == null)
+            {
+                Navigate("activity");
+                _activityPage.Highlight(ruleId);
                 return;
+            }
 
             var window = new RuleEditorWindow(this, row.Rule.Module, row.Rule) { Owner = this };
             if (window.ShowDialog() != true || window.Rules == null || window.Rules.Count == 0)
@@ -559,13 +695,29 @@ namespace EverDefault.App
                     if (rulePage != null)
                         rulePage.FocusSearch();
                 }
-                else
+                else if (_currentPageKey == "protection")
                 {
-                    if (_currentPageKey != "protection")
-                        Navigate("protection");
                     _protectionPage.FocusSearch();
                 }
+                else if (_currentPageKey == "home")
+                {
+                    Navigate("protection");
+                    _protectionPage.FocusSearch();
+                }
+                else
+                {
+                    // Settings and About do not hold a searchable list; leave Ctrl+F alone.
+                    return;
+                }
 
+                e.Handled = true;
+                return;
+            }
+
+            if (e.Key == Key.S && Keyboard.Modifiers == ModifierKeys.Control
+                && _currentPageKey == "settings")
+            {
+                _ = _settingsPage.SaveNowAsync();
                 e.Handled = true;
             }
         }
@@ -573,7 +725,19 @@ namespace EverDefault.App
         public void ShowActivity(string filter)
         {
             Navigate("activity");
-            _activityPage.SetFilter(filter);
+            if (_currentPageKey == "activity")
+                _activityPage.SetFilter(filter);
+        }
+
+        public void ShowActivityForRule(Guid? ruleId)
+        {
+            Navigate("activity");
+            if (_currentPageKey != "activity")
+                return;
+
+            _activityPage.SetFilter("all");
+            if (ruleId.HasValue)
+                _activityPage.Highlight(ruleId);
         }
 
         public void ExportBackup()
@@ -640,7 +804,15 @@ namespace EverDefault.App
 
         public bool Confirm(string message)
         {
-            var dialog = new ConfirmDialog(message) { Owner = IsVisible ? this : null };
+            return Confirm(message, "确定", false);
+        }
+
+        public bool Confirm(string message, string confirmText, bool destructive)
+        {
+            var dialog = new ConfirmDialog(message, confirmText, destructive)
+            {
+                Owner = IsVisible ? this : null
+            };
             return dialog.ShowDialog() == true;
         }
 

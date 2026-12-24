@@ -113,9 +113,17 @@ namespace EverDefault.App
     }
 
     /// <summary>A human-friendly row for the activity page and tray notifications.</summary>
-    public sealed class ActivityItem
+    public sealed class ActivityItem : ObservableObject
     {
+        private bool _isHighlighted;
+
         public long Id { get; set; }
+
+        public bool IsHighlighted
+        {
+            get { return _isHighlighted; }
+            set { Set(ref _isHighlighted, value); }
+        }
 
         public Guid? RuleId { get; set; }
 
@@ -141,8 +149,40 @@ namespace EverDefault.App
 
         public string RawDetail { get; set; }
 
+        private int _duplicateCount = 1;
+
+        /// <summary>How many identical records this row represents (1 when not combined).</summary>
+        public int DuplicateCount
+        {
+            get { return _duplicateCount; }
+            set
+            {
+                if (Set(ref _duplicateCount, value < 1 ? 1 : value))
+                {
+                    OnPropertyChanged("HasDuplicates");
+                    OnPropertyChanged("DuplicateText");
+                }
+            }
+        }
+
+        public bool HasDuplicates
+        {
+            get { return _duplicateCount > 1; }
+        }
+
+        public string DuplicateText
+        {
+            get { return "×" + _duplicateCount; }
+        }
+
         /// <summary>Persists the expanded state when a virtualized container is recycled.</summary>
-        public bool IsExpanded { get; set; }
+        public bool IsExpanded
+        {
+            get { return _isExpanded; }
+            set { Set(ref _isExpanded, value); }
+        }
+
+        private bool _isExpanded;
 
         public bool HasRawDetail
         {

@@ -24,6 +24,8 @@ namespace EverDefault.App
         void ShowWarning(string message);
 
         bool Confirm(string message);
+
+        bool Confirm(string message, string confirmText, bool destructive);
     }
 
     /// <summary>Page navigation.</summary>
@@ -34,6 +36,9 @@ namespace EverDefault.App
 
         /// <summary>Opens the activity page with the given filter (all / blocked / failed).</summary>
         void ShowActivity(string filter);
+
+        /// <summary>Opens the activity page and highlights the item belonging to the rule.</summary>
+        void ShowActivityForRule(Guid? ruleId);
     }
 
     /// <summary>
@@ -51,12 +56,23 @@ namespace EverDefault.App
 
         /// <summary>Opens the first-run wizard again, even if it was completed before.</summary>
         void ShowOnboarding();
+
+        /// <summary>True when closing the main window hides it to the tray instead of exiting.</summary>
+        bool CloseToTray { get; set; }
     }
 
     /// <summary>A page that reacts to the periodic status/rules/log snapshot.</summary>
     public interface IAppPage
     {
         void ApplySnapshot(RefreshSnapshot snapshot);
+    }
+
+    /// <summary>A page that can hold unsaved edits and should be asked before leaving.</summary>
+    public interface INavigationGuard
+    {
+        bool HasUnsavedChanges { get; }
+
+        void DiscardUnsavedChanges();
     }
 
     /// <summary>One poll result. Built by the polling service and read by pages.</summary>

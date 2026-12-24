@@ -74,14 +74,27 @@ namespace EverDefault.App
             _rows = groups.Select(group =>
             {
                 var covered = group.Entries.Count(entry => ProtectionBuilder.IsCovered(_existing, entry));
-                return new AdoptRow(group, covered);
+                var row = new AdoptRow(group, covered);
+                row.PropertyChanged += (s, e) =>
+                {
+                    if (e.PropertyName == "IsSelected")
+                        UpdateApplyState();
+                };
+                return row;
             }).ToList();
 
             GroupList.ItemsSource = _rows;
             StatusText.Text = _rows.Count == 0
                 ? "没有读取到当前默认程序。"
                 : "找到 " + _rows.Count + " 个程序。";
-            ApplyButton.IsEnabled = _rows.Any(r => r.IsSelected);
+            UpdateApplyState();
+        }
+
+        private void UpdateApplyState()
+        {
+            var selected = _rows.Count(r => r.IsSelected);
+            ApplyButton.IsEnabled = selected > 0;
+            ApplyButton.Content = selected > 0 ? "保护选中项 (" + selected + ")" : "保护选中项";
         }
 
         private void OnSelectAll(object sender, RoutedEventArgs e)
@@ -89,6 +102,7 @@ namespace EverDefault.App
             foreach (var row in _rows)
                 row.IsSelected = true;
             GroupList.Items.Refresh();
+            UpdateApplyState();
         }
 
         private void OnSelectNone(object sender, RoutedEventArgs e)
@@ -96,6 +110,7 @@ namespace EverDefault.App
             foreach (var row in _rows)
                 row.IsSelected = false;
             GroupList.Items.Refresh();
+            UpdateApplyState();
         }
 
         private void OnApply(object sender, RoutedEventArgs e)

@@ -14,9 +14,9 @@
             <FontFamily x:Key="AppFontFamily">Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI, Microsoft YaHei</FontFamily>
             <FontFamily x:Key="IconFontFamily">Segoe MDL2 Assets</FontFamily>
 
-            <sys:Double x:Key="FontSizeCaption">11.5</sys:Double>
-            <sys:Double x:Key="FontSizeBody">12.5</sys:Double>
-            <sys:Double x:Key="FontSizeSection">13</sys:Double>
+            <sys:Double x:Key="FontSizeCaption">12</sys:Double>
+            <sys:Double x:Key="FontSizeBody">13</sys:Double>
+            <sys:Double x:Key="FontSizeSection">14</sys:Double>
             <sys:Double x:Key="FontSizeTitle">22</sys:Double>
 
             <CornerRadius x:Key="RadiusSmall">4</CornerRadius>
@@ -236,7 +236,7 @@
 
             <Style x:Key="PrimaryButton" TargetType="Button">
                 <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
-                <Setter Property="Foreground" Value="White" />
+                <Setter Property="Foreground" Value="{DynamicResource AccentForegroundBrush}" />
                 <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
                 <Setter Property="BorderThickness" Value="1" />
                 <Setter Property="Padding" Value="14,5" />
@@ -246,6 +246,142 @@
                 <Setter Property="Cursor" Value="Hand" />
                 <Setter Property="FocusVisualStyle" Value="{StaticResource FocusVisual}" />
                 <Setter Property="Template" Value="{StaticResource PrimaryButtonTemplate}" />
+            </Style>
+
+            <!-- Split primary button: a main action joined to a dropdown toggle. -->
+            <ControlTemplate x:Key="PrimarySplitLeftTemplate" TargetType="Button">
+                <Border x:Name="Bd" CornerRadius="4,0,0,4" SnapsToDevicePixels="True"
+                        Background="{TemplateBinding Background}"
+                        BorderBrush="{TemplateBinding BorderBrush}"
+                        BorderThickness="{TemplateBinding BorderThickness}"
+                        Padding="{TemplateBinding Padding}">
+                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                      RecognizesAccessKey="True" />
+                </Border>
+                <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True">
+                        <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentHoverBrush}" />
+                        <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentHoverBrush}" />
+                    </Trigger>
+                    <Trigger Property="IsPressed" Value="True">
+                        <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentPressedBrush}" />
+                        <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentPressedBrush}" />
+                    </Trigger>
+                    <Trigger Property="IsEnabled" Value="False">
+                        <Setter TargetName="Bd" Property="Background" Value="{DynamicResource DisabledBackgroundBrush}" />
+                        <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource BorderSoftBrush}" />
+                        <Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}" />
+                    </Trigger>
+                </ControlTemplate.Triggers>
+            </ControlTemplate>
+
+            <ControlTemplate x:Key="PrimarySplitRightTemplate" TargetType="Button">
+                <Border x:Name="Bd" CornerRadius="0,4,4,0" SnapsToDevicePixels="True"
+                        Background="{TemplateBinding Background}"
+                        BorderBrush="{TemplateBinding BorderBrush}"
+                        BorderThickness="{TemplateBinding BorderThickness}"
+                        Padding="{TemplateBinding Padding}">
+                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Border>
+                <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True">
+                        <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentHoverBrush}" />
+                        <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentHoverBrush}" />
+                    </Trigger>
+                    <Trigger Property="IsPressed" Value="True">
+                        <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentPressedBrush}" />
+                        <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentPressedBrush}" />
+                    </Trigger>
+                    <Trigger Property="IsEnabled" Value="False">
+                        <Setter TargetName="Bd" Property="Background" Value="{DynamicResource DisabledBackgroundBrush}" />
+                        <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource BorderSoftBrush}" />
+                    </Trigger>
+                </ControlTemplate.Triggers>
+            </ControlTemplate>
+
+            <Style x:Key="PrimarySplitLeft" TargetType="Button" BasedOn="{StaticResource PrimaryButton}">
+                <Setter Property="Template" Value="{StaticResource PrimarySplitLeftTemplate}" />
+            </Style>
+
+            <Style x:Key="PrimarySplitRight" TargetType="Button" BasedOn="{StaticResource PrimaryButton}">
+                <Setter Property="Template" Value="{StaticResource PrimarySplitRightTemplate}" />
+                <Setter Property="Width" Value="34" />
+                <Setter Property="MinWidth" Value="34" />
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="Margin" Value="1,0,0,0" />
+            </Style>
+
+            <!-- Split secondary button used by the bulk pause controls. -->
+            <ControlTemplate x:Key="SecondarySplitLeftTemplate" TargetType="Button">
+                <Border x:Name="Bd" CornerRadius="4,0,0,4" SnapsToDevicePixels="True"
+                        Background="{TemplateBinding Background}"
+                        BorderBrush="{TemplateBinding BorderBrush}"
+                        BorderThickness="{TemplateBinding BorderThickness}"
+                        Padding="{TemplateBinding Padding}">
+                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                      RecognizesAccessKey="True" />
+                </Border>
+                <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True">
+                        <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
+                        <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentHoverBrush}" />
+                    </Trigger>
+                    <Trigger Property="IsPressed" Value="True">
+                        <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentBrush}" />
+                        <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                        <Setter Property="Foreground" Value="White" />
+                    </Trigger>
+                    <Trigger Property="IsEnabled" Value="False">
+                        <Setter TargetName="Bd" Property="Background" Value="{DynamicResource DisabledBackgroundBrush}" />
+                        <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource BorderSoftBrush}" />
+                        <Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}" />
+                    </Trigger>
+                </ControlTemplate.Triggers>
+            </ControlTemplate>
+
+            <ControlTemplate x:Key="SecondarySplitRightTemplate" TargetType="Button">
+                <Border x:Name="Bd" CornerRadius="0,4,4,0" SnapsToDevicePixels="True"
+                        Background="{TemplateBinding Background}"
+                        BorderBrush="{TemplateBinding BorderBrush}"
+                        BorderThickness="{TemplateBinding BorderThickness}"
+                        Padding="{TemplateBinding Padding}">
+                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Border>
+                <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True">
+                        <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
+                        <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentHoverBrush}" />
+                    </Trigger>
+                    <Trigger Property="IsPressed" Value="True">
+                        <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentBrush}" />
+                        <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                    </Trigger>
+                    <Trigger Property="IsEnabled" Value="False">
+                        <Setter TargetName="Bd" Property="Background" Value="{DynamicResource DisabledBackgroundBrush}" />
+                        <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource BorderSoftBrush}" />
+                    </Trigger>
+                </ControlTemplate.Triggers>
+            </ControlTemplate>
+
+            <Style x:Key="SecondarySplitLeft" TargetType="Button">
+                <Setter Property="Background" Value="{DynamicResource ControlBackgroundBrush}" />
+                <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource CardBorderBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="Padding" Value="12,5" />
+                <Setter Property="MinHeight" Value="32" />
+                <Setter Property="FontSize" Value="{StaticResource FontSizeBody}" />
+                <Setter Property="Cursor" Value="Hand" />
+                <Setter Property="FocusVisualStyle" Value="{StaticResource FocusVisual}" />
+                <Setter Property="Template" Value="{StaticResource SecondarySplitLeftTemplate}" />
+            </Style>
+
+            <Style x:Key="SecondarySplitRight" TargetType="Button" BasedOn="{StaticResource SecondarySplitLeft}">
+                <Setter Property="Template" Value="{StaticResource SecondarySplitRightTemplate}" />
+                <Setter Property="Width" Value="30" />
+                <Setter Property="MinWidth" Value="30" />
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="Margin" Value="1,0,0,0" />
             </Style>
 
             <Style x:Key="DangerButton" TargetType="Button">
@@ -876,7 +1012,8 @@
                                     <RowDefinition Height="Auto" />
                                     <RowDefinition Height="Auto" />
                                 </Grid.RowDefinitions>
-                                <ToggleButton x:Name="HeaderSite" Grid.Row="0" Focusable="False"
+                                <ToggleButton x:Name="HeaderSite" Grid.Row="0" Focusable="True" IsTabStop="True"
+                                              FocusVisualStyle="{StaticResource FocusVisual}"
                                               Content="{TemplateBinding Header}"
                                               ContentTemplate="{TemplateBinding HeaderTemplate}"
                                               IsChecked="{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">

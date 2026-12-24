@@ -12,7 +12,7 @@ namespace EverDefault.App
             switch (module)
             {
                 case RuleModule.DefaultApp: return "默认应用";
-                case RuleModule.NameSpace: return "命名空间";
+                case RuleModule.NameSpace: return "此电脑";
                 default: return "自定义注册表";
             }
         }
@@ -154,5 +154,10 @@ namespace EverDefault.App
         public object Value { get; set; }
 
         public string Text { get; set; }
+
+        public override string ToString()
+        {
+            return Text ?? string.Empty;
+        }
     }
 }

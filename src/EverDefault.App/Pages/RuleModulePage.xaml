@@ -13,13 +13,11 @@
         <StackPanel Grid.Row="0">
             <TextBlock x:Name="TitleText" Style="{StaticResource PageTitle}" />
             <TextBlock x:Name="DescText" Style="{StaticResource HintText}" Margin="0,4,0,0" />
-            <TextBlock x:Name="EmptyHint" Style="{StaticResource HintText}" Margin="0,4,0,0"
-                       Foreground="{DynamicResource AccentTextBrush}" />
         </StackPanel>
 
         <Grid Grid.Row="1" Margin="0,12,0,0">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="300" MinWidth="220" />
+                <ColumnDefinition Width="270" MinWidth="200" />
                 <ColumnDefinition Width="6" />
                 <ColumnDefinition Width="*" MinWidth="320" />
             </Grid.ColumnDefinitions>
@@ -36,17 +34,17 @@
                     <Button x:Name="NewButton" Content="新建" MinWidth="72" Margin="0,0,6,6"
                             Style="{StaticResource PrimaryButton}" Click="OnNew"
                             AutomationProperties.Name="新建规则"
-                            ToolTip="在当前分类中新建一条规则。" />
-                    <Button x:Name="MoreButton" Content="更多..." MinWidth="72" Margin="0,0,0,6"
+                            ToolTip="在当前分类中新建一条规则 (Ctrl+N)" />
+                    <Button x:Name="MoreButton" Content="更多…" MinWidth="72" Margin="0,0,0,6"
                             Click="OnMoreClick" AutomationProperties.Name="更多操作"
                             ToolTip="换应用、按分组设置、导入应用格式或创建测试规则。">
                         <Button.ContextMenu>
                             <ContextMenu x:Name="MoreMenu">
-                                <MenuItem x:Name="ChangeAppMenuItem" Header="换应用..."
+                                <MenuItem x:Name="ChangeAppMenuItem" Header="换应用…"
                                           Click="OnChangeApp" />
-                                <MenuItem x:Name="GroupApplyMenuItem" Header="按分组设置..."
+                                <MenuItem x:Name="GroupApplyMenuItem" Header="按分组设置…"
                                           Click="OnGroupApply" />
-                                <MenuItem x:Name="ImportFormatsMenuItem" Header="导入应用格式..."
+                                <MenuItem x:Name="ImportFormatsMenuItem" Header="导入应用格式…"
                                           Click="OnImportFormats" />
                                 <MenuItem x:Name="TestRuleMenuItem" Header="测试规则"
                                           Click="OnTestRule" />
@@ -62,18 +60,18 @@
                     </Grid.ColumnDefinitions>
 
                     <Grid>
-                        <TextBox x:Name="SearchBox" Padding="6,4,26,4" TextChanged="OnSearchChanged"
+                        <TextBox x:Name="SearchBox" Padding="8,4,32,4" TextChanged="OnSearchChanged"
                                  AutomationProperties.Name="搜索规则"
-                                 ToolTip="按名称、目标或摘要搜索当前分类的规则。" />
+                                 ToolTip="按名称、目标或摘要搜索当前分类的规则 (Ctrl+F)。" />
                         <TextBlock x:Name="SearchPlaceholder" Text="搜索名称或目标"
-                                   Margin="8,0,0,0" VerticalAlignment="Center"
+                                   Margin="10,0,0,0" VerticalAlignment="Center"
                                    Foreground="{DynamicResource TextMutedBrush}"
                                    IsHitTestVisible="False" />
                         <Button x:Name="ClearSearchButton" Content="×" Style="{StaticResource SubtleButton}"
-                                Width="22" Height="22" MinHeight="0" Padding="0" FontSize="14"
+                                Width="28" Height="28" MinHeight="0" Padding="0" FontSize="15"
                                 FontFamily="{StaticResource AppFontFamily}"
                                 HorizontalAlignment="Right" VerticalAlignment="Center"
-                                Margin="0,0,4,0" Visibility="Collapsed"
+                                Margin="0,0,2,0" Visibility="Collapsed"
                                 AutomationProperties.Name="清除搜索" ToolTip="清除搜索"
                                 Click="OnClearSearch" />
                     </Grid>
@@ -124,13 +122,18 @@
                     </ListBox.ItemTemplate>
                 </ListBox>
 
+                <TextBlock x:Name="EmptyHint" Grid.Row="2" Style="{StaticResource HintText}"
+                           Margin="20,24,20,24" HorizontalAlignment="Center" VerticalAlignment="Center"
+                           TextAlignment="Center" TextWrapping="Wrap" IsHitTestVisible="False"
+                           Foreground="{DynamicResource AccentTextBrush}" Visibility="Collapsed" />
+
                 <Border Grid.Row="3" BorderBrush="{DynamicResource BorderSoftBrush}"
                         BorderThickness="0,1,0,0" Padding="0,8,0,0" Margin="0,8,0,0">
                     <DockPanel>
                         <Button x:Name="DeleteButton" DockPanel.Dock="Right" Content="删除"
                                 MinWidth="64" Style="{StaticResource DangerButton}"
                                 Click="OnDelete" AutomationProperties.Name="删除规则"
-                                ToolTip="删除当前选中的规则。" />
+                                ToolTip="删除当前选中的规则 (Delete)" />
                         <Button x:Name="RunRuleButton" DockPanel.Dock="Right" Content="立即执行"
                                 MinWidth="80" Margin="0,0,8,0" Style="{StaticResource SubtleButton}"
                                 Click="OnRunSelected" AutomationProperties.Name="立即执行当前规则"

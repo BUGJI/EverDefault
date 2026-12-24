@@ -50,14 +50,18 @@
             </DataGrid.Columns>
         </DataGrid>
 
-        <TextBlock Grid.Row="1" Grid.ColumnSpan="3" x:Name="PathText" Margin="0,8,0,0"
-                   TextWrapping="Wrap" FontWeight="Bold" TextTrimming="CharacterEllipsis" />
+        <StackPanel Grid.Row="1" Grid.ColumnSpan="3" Margin="0,8,0,0">
+            <TextBlock x:Name="PathText"
+                       TextWrapping="Wrap" FontWeight="Bold" TextTrimming="CharacterEllipsis" />
+            <TextBlock x:Name="HintText" Style="{StaticResource HintText}" Margin="0,4,0,0"
+                       Foreground="{DynamicResource WarningBrush}" Visibility="Collapsed" />
+        </StackPanel>
 
         <StackPanel Grid.Row="2" Grid.ColumnSpan="3" Orientation="Horizontal"
                     HorizontalAlignment="Right" Margin="0,8,0,0">
-            <Button Content="使用此键" Width="90" Margin="0,0,8,0" Click="OnUseKey" />
-            <Button Content="使用此值" Width="90" Margin="0,0,8,0" Click="OnUseValue" />
-            <Button Content="取消" Width="80" IsCancel="True" />
+            <Button Content="使用此键" MinWidth="90" Margin="0,0,8,0" Click="OnUseKey" />
+            <Button Content="使用此值" MinWidth="90" Margin="0,0,8,0" Click="OnUseValue" />
+            <Button Content="取消" MinWidth="80" IsCancel="True" />
         </StackPanel>
     </Grid>
 </local:DialogWindow>

@@ -72,7 +72,8 @@ namespace EverDefault.App
                 }
 
                 if (!host.Confirm(
-                    "已保存。\n\n其中包含会删除注册表项的保护，立即应用可能会移除匹配到的项目。\n\n是否立即应用？"))
+                    "已保存。\n\n其中包含会删除注册表项的保护，立即应用可能会移除匹配到的项目。\n\n是否立即应用？",
+                    "立即应用", true))
                 {
                     outcome.Declined = true;
                     if (showMessages)

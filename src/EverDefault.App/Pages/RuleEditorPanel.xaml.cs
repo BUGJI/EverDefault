@@ -621,6 +621,7 @@ namespace EverDefault.App
         private void UpdateEmptyState()
         {
             var showForm = !_inlineMode || _isNew || _editingId.HasValue;
+            HeaderCard.Visibility = showForm ? Shown : Hidden;
             FormScroll.Visibility = showForm ? Shown : Hidden;
             EmptyState.Visibility = showForm ? Hidden : Shown;
             UpdateFooterVisibility();
@@ -748,7 +749,7 @@ namespace EverDefault.App
         {
             var paths = SplitList(NsPathsBox.Text, false);
             if (paths.Count == 0)
-                throw new InvalidOperationException("请至少填写一条命名空间路径（可点“选择...”从注册表选择）。");
+                throw new InvalidOperationException("请至少填写一条命名空间路径（可点“选择…”从注册表选择）。");
 
             var rule = new NameSpaceRule
             {
@@ -769,7 +770,7 @@ namespace EverDefault.App
         {
             var keys = SplitList(KeyPatternsBox.Text, false);
             if (keys.Count == 0)
-                throw new InvalidOperationException("请至少填写一个注册表键（可点“从注册表选择...”）。");
+                throw new InvalidOperationException("请至少填写一个注册表键（可点“从注册表选择…”）。");
 
             var onMismatch = OnMismatchBox.SelectedValue is RuleAction
                 ? (RuleAction)OnMismatchBox.SelectedValue

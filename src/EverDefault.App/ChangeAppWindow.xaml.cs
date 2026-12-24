@@ -29,6 +29,8 @@ namespace EverDefault.App
         private readonly List<string> _extensions;
         private readonly List<AppInfo> _apps = new List<AppInfo>();
         private List<MappingRow> _rows = new List<MappingRow>();
+        private AppInfo _scannedApp;
+        private bool _initialized;
 
         public ChangeAppWindow(IList<string> extensions, string currentApp)
         {
@@ -47,6 +49,22 @@ namespace EverDefault.App
             AppBox.ItemsSource = _apps;
             if (_apps.Count > 0)
                 AppBox.SelectedIndex = 0;
+            _initialized = true;
+        }
+
+        private void OnAppChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (!_initialized)
+                return;
+
+            _scannedApp = null;
+            _rows = new List<MappingRow>();
+            PreviewList.ItemsSource = null;
+            ApplyButton.IsEnabled = false;
+            var app = AppBox.SelectedItem as AppInfo;
+            StatusText.Text = app == null
+                ? "请先选择一个应用，或点“浏览...”指定 exe。"
+                : "已选择 " + app.ExeName + "，点“扫描”生成预览。";
         }
 
         public List<string> Extensions { get; private set; }
@@ -80,6 +98,8 @@ namespace EverDefault.App
             ScanButton.IsEnabled = false;
             ApplyButton.IsEnabled = false;
             PreviewList.ItemsSource = null;
+            _scannedApp = null;
+            _rows = new List<MappingRow>();
             StatusText.Text = "正在扫描 " + app.ExeName + " ...";
 
             Dictionary<string, string> lookup;
@@ -97,6 +117,13 @@ namespace EverDefault.App
 
             ScanButton.IsEnabled = true;
 
+            if (!ReferenceEquals(AppBox.SelectedItem, app))
+            {
+                StatusText.Text = "扫描期间更改了应用，请重新点“扫描”。";
+                return;
+            }
+
+            _scannedApp = app;
             _rows = new List<MappingRow>();
             var supported = 0;
             foreach (var extension in _extensions)
@@ -120,6 +147,14 @@ namespace EverDefault.App
             if (app == null)
             {
                 StatusText.Text = "请先选择应用。";
+                return;
+            }
+
+            if (_scannedApp == null
+                || !string.Equals(_scannedApp.ExePath, app.ExePath, StringComparison.OrdinalIgnoreCase))
+            {
+                StatusText.Text = "应用已更改，请先点“扫描”生成预览。";
+                ApplyButton.IsEnabled = false;
                 return;
             }
 

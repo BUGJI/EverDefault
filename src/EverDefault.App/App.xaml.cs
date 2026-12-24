@@ -13,20 +13,17 @@ namespace EverDefault.App
     public partial class App : Application
     {
         private const string MutexName = "EverDefault.App.SingleInstance";
-        private const string WindowTitle = "EverDefault - 保护你的默认设置";
+        private const string ActivateEventName = "EverDefault.App.Activate";
+        private const int AsfwAny = -1;
+
+        [DllImport("user32.dll")]
+        private static extern bool AllowSetForegroundWindow(int processId);
 
         private TrayIconHost _tray;
         private Mutex _instanceMutex;
         private bool _ownsMutex;
-
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-        private static extern IntPtr FindWindow(string className, string windowName);
-
-        [DllImport("user32.dll")]
-        private static extern bool ShowWindow(IntPtr hWnd, int command);
-
-        [DllImport("user32.dll")]
-        private static extern bool SetForegroundWindow(IntPtr hWnd);
+        private EventWaitHandle _activateEvent;
+        private volatile bool _activationStop;
 
         protected override void OnStartup(StartupEventArgs e)
         {
@@ -54,7 +51,19 @@ namespace EverDefault.App
             if (!acquired)
             {
                 if (!startHidden)
-                    ActivateExistingWindow();
+                {
+                    // This process was just launched (usually from the Start menu), so it is
+                    // allowed to hand foreground rights to the instance that already runs.
+                    try
+                    {
+                        AllowSetForegroundWindow(AsfwAny);
+                    }
+                    catch (Exception)
+                    {
+                    }
+
+                    SignalExistingInstance();
+                }
 
                 _instanceMutex.Dispose();
                 _instanceMutex = null;
@@ -78,15 +87,26 @@ namespace EverDefault.App
                 () => window.Dispatcher.Invoke(new Action(() => window.Navigate("settings"))),
                 minutes => window.Dispatcher.Invoke(new Action(() => window.PauseFor(minutes))),
                 () => (bool)window.Dispatcher.Invoke(new Func<bool>(window.ConfirmExit)));
+            window.AttachTray(_tray);
 
             window.NotificationRequested += message =>
                 _tray.ShowNotification(message.Title, message.Text, message.RuleId, message.IsFailure);
             window.ProtectionStateChanged += (text, state) => _tray.SetState(text, state);
+            ThemeManager.ThemeChanged += OnThemeChanged;
+            SessionEnding += (sender, args) => _tray?.AllowShutdown();
+
+            StartActivationListener(window);
 
             Task.Run(() => EnsureServiceStarted());
 
             if (!startHidden)
                 window.Show();
+        }
+
+        private void OnThemeChanged(bool dark)
+        {
+            if (_tray != null)
+                _tray.SetDarkTheme(dark);
         }
 
         /// <summary>On Windows 7/8 the MDL2 icon font is missing, so icon-only buttons get text.</summary>
@@ -117,18 +137,92 @@ namespace EverDefault.App
                 ServiceControl.StartTemporary();
         }
 
-        private static void ActivateExistingWindow()
+        /// <summary>
+        /// Lets the already-running instance bring its window back itself. Calling Win32
+        /// ShowWindow on a WPF window hidden with Window.Hide() leaves it blank because
+        /// WPF still treats it as hidden and never renders it.
+        /// </summary>
+        private void StartActivationListener(MainWindow window)
         {
-            var handle = FindWindow(null, WindowTitle);
-            if (handle == IntPtr.Zero)
+            try
+            {
+                _activateEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ActivateEventName);
+            }
+            catch (Exception)
+            {
+                _activateEvent = null;
                 return;
+            }
 
-            ShowWindow(handle, 9);
-            SetForegroundWindow(handle);
+            var thread = new Thread(() =>
+            {
+                while (true)
+                {
+                    try
+                    {
+                        if (!_activateEvent.WaitOne())
+                            break;
+                    }
+                    catch (Exception)
+                    {
+                        break;
+                    }
+
+                    if (_activationStop)
+                        break;
+
+                    try
+                    {
+                        window.Dispatcher.BeginInvoke(new Action(() =>
+                        {
+                            if (!_activationStop)
+                                window.ShowFromTray();
+                        }));
+                    }
+                    catch (Exception)
+                    {
+                        break;
+                    }
+                }
+            })
+            {
+                IsBackground = true,
+                Name = "EverDefault activation listener"
+            };
+            thread.Start();
+        }
+
+        /// <summary>Asks the running instance to show and activate its main window.</summary>
+        private static void SignalExistingInstance()
+        {
+            try
+            {
+                using (var activateEvent = EventWaitHandle.OpenExisting(ActivateEventName))
+                    activateEvent.Set();
+            }
+            catch (Exception)
+            {
+                // The other instance may still be starting up or shutting down.
+            }
         }
 
         protected override void OnExit(ExitEventArgs e)
         {
+            _activationStop = true;
+            var activateEvent = _activateEvent;
+            _activateEvent = null;
+            if (activateEvent != null)
+            {
+                try
+                {
+                    activateEvent.Set();
+                }
+                catch (Exception)
+                {
+                }
+            }
+
+            ThemeManager.ThemeChanged -= OnThemeChanged;
             _tray?.Dispose();
 
             if (_instanceMutex != null)
@@ -146,6 +240,9 @@ namespace EverDefault.App
                 _instanceMutex.Dispose();
                 _instanceMutex = null;
             }
+
+            if (activateEvent != null)
+                activateEvent.Dispose();
 
             base.OnExit(e);
         }

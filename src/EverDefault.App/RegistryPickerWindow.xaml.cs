@@ -103,11 +103,11 @@ namespace EverDefault.App
             var item = Tree.SelectedItem as TreeViewItem;
             if (item == null || item.Tag == null)
             {
-                MessageBox.Show(this, "请先在左侧选择一个键，再筛选其子键。", "提示",
-                    MessageBoxButton.OK, MessageBoxImage.Information);
+                ShowHint("请先在左侧选择一个键，再筛选其子键。");
                 return;
             }
 
+            ShowHint(null);
             _filter = (FilterBox.Text ?? string.Empty).Trim();
             await PopulateChildrenAsync(item, true);
         }
@@ -288,6 +288,7 @@ namespace EverDefault.App
 
             var path = item.Tag as string;
             PathText.Text = path;
+            ShowHint(null);
 
             var token = ++_valueLoadToken;
             var rows = await Task.Run(() => ReadValues(path));
@@ -367,6 +368,12 @@ namespace EverDefault.App
             AcceptValue();
         }
 
+        private void ShowHint(string message)
+        {
+            HintText.Text = message ?? string.Empty;
+            HintText.Visibility = string.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
+        }
+
         private void AcceptKey()
         {
             var path = PathText.Text;
@@ -382,10 +389,11 @@ namespace EverDefault.App
             var row = Values.SelectedItem as PickerValueRow;
             if (row == null)
             {
-                MessageBox.Show(this, "请先在右上角选择一个值。", "提示",
-                    MessageBoxButton.OK, MessageBoxImage.Information);
+                ShowHint("请先在右上角选择一个值。");
                 return;
             }
+
+            ShowHint(null);
 
             SelectedKeyPath = _leafNameOnly ? Leaf(PathText.Text) : PathText.Text;
             SelectedValueName = row.Name;

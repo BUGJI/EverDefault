@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
 using System.Windows;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using EverDefault.Core.Model;
@@ -46,6 +47,8 @@ namespace EverDefault.App
         private readonly AppSettings _settings;
         private readonly List<RuleBase> _existing;
         private readonly List<Recommendation> _recommendations = new List<Recommendation>();
+        private DispatcherTimer _serviceTimer;
+        private bool _finishing;
 
         public FirstRunWindow(IAppHost host, AppSettings settings, IEnumerable<RuleBase> existing = null)
         {
@@ -59,6 +62,14 @@ namespace EverDefault.App
 
             StartupCheck.IsChecked = _settings.RunAtStartup;
             RefreshServiceText();
+            PreviewKeyDown += (sender, args) =>
+            {
+                if (args.Key != Key.Escape)
+                    return;
+
+                args.Handled = true;
+                OnSkip(SkipButton, new RoutedEventArgs());
+            };
         }
 
         public bool Completed { get; private set; }
@@ -70,21 +81,93 @@ namespace EverDefault.App
                 ? "EverDefault 已连接后台保护，登录后会自动运行。"
                 : "后台保护还没有运行，请先点下面的按钮启动。";
             StartServiceButton.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
-            StartButton.IsEnabled = running && _recommendations.Any(r => r.IsSelected && r.Available);
+            StartButton.ToolTip = running
+                ? (_recommendations.Any(r => r.IsSelected && r.Available)
+                    ? null
+                    : "请至少勾选一项建议保护。")
+                : "请先启动后台保护。";
+            UpdateStartButton();
+        }
+
+        private void UpdateStartButton()
+        {
+            StartButton.IsEnabled = _host.ServiceRunning
+                                    && _recommendations.Any(r => r.IsSelected && r.Available);
+        }
+
+        private void OnRecommendationToggled(object sender, RoutedEventArgs e)
+        {
+            UpdateStartButton();
+        }
+
+        private void OnSelectAll(object sender, RoutedEventArgs e)
+        {
+            foreach (var recommendation in _recommendations)
+            {
+                if (recommendation.Available)
+                    recommendation.IsSelected = true;
+            }
+            UpdateStartButton();
+        }
+
+        private void OnSelectNone(object sender, RoutedEventArgs e)
+        {
+            foreach (var recommendation in _recommendations)
+                recommendation.IsSelected = false;
+            UpdateStartButton();
         }
 
         private void OnStartService(object sender, RoutedEventArgs e)
         {
-            ServiceConnector.TryStart(_host);
-            RefreshServiceText();
+            if (!StartServiceButton.IsEnabled)
+                return;
 
-            var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+            StartServiceButton.IsEnabled = false;
+            StartServiceButton.Content = "正在启动…";
+            ServiceText.Text = "正在启动后台保护…";
+            ServiceConnector.TryStart(_host);
+
+            if (_serviceTimer != null)
+            {
+                _serviceTimer.Stop();
+                _serviceTimer = null;
+            }
+
+            var attempts = 0;
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+            _serviceTimer = timer;
             timer.Tick += (s, args) =>
             {
-                timer.Stop();
-                RefreshServiceText();
+                attempts++;
+                if (_host.ServiceRunning || attempts >= 24)
+                {
+                    timer.Stop();
+                    if (ReferenceEquals(_serviceTimer, timer))
+                        _serviceTimer = null;
+                    StartServiceButton.Content = "启动后台保护";
+                    StartServiceButton.IsEnabled = true;
+                    _host.Refresh();
+                    RefreshServiceText();
+                    if (!_host.ServiceRunning)
+                        ServiceText.Text = "后台保护还没有连接上，请稍后再试或到设置里检查运行模式。";
+                    return;
+                }
+
+                ServiceText.Text = "正在启动后台保护…";
+                _host.Refresh();
             };
             timer.Start();
+        }
+
+        protected override void OnClosed(EventArgs e)
+        {
+            if (_serviceTimer != null)
+            {
+                _serviceTimer.Stop();
+                _serviceTimer = null;
+            }
+
+            base.OnClosed(e);
         }
 
         private void BuildRecommendations()
@@ -218,7 +301,7 @@ namespace EverDefault.App
 
             if (rules.Count == 0)
             {
-                StartButton.IsEnabled = true;
+                UpdateStartButton();
                 SetStatus("没有读取到当前默认程序，请稍后再试。", true);
                 return;
             }
@@ -234,7 +317,7 @@ namespace EverDefault.App
             if (!saveResponse.Success)
             {
                 SetStatus("保存失败：" + saveResponse.Error, true);
-                StartButton.IsEnabled = true;
+                UpdateStartButton();
                 return;
             }
 
@@ -251,6 +334,12 @@ namespace EverDefault.App
 
         private async void OnSkip(object sender, RoutedEventArgs e)
         {
+            if (_finishing)
+                return;
+
+            _finishing = true;
+            SkipButton.IsEnabled = false;
+            StartButton.IsEnabled = false;
             _settings.RunAtStartup = StartupCheck.IsChecked == true;
             _settings.OnboardingCompleted = true;
             Completed = true;

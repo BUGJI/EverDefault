@@ -1,4 +1,6 @@
 using System;
+using System.Drawing;
+using System.IO;
 using System.Windows;
 using WinForms = System.Windows.Forms;
 
@@ -16,6 +18,7 @@ namespace EverDefault.App.Tray
     public sealed class TrayIconHost : IDisposable
     {
         private readonly WinForms.NotifyIcon _icon;
+        private readonly WinForms.ContextMenuStrip _menu;
         private readonly Window _window;
         private readonly Action _shutdown;
         private readonly Action _togglePause;
@@ -28,8 +31,8 @@ namespace EverDefault.App.Tray
         private readonly WinForms.ToolStripMenuItem _durationMenu;
 
         private bool _shutdownRequested;
-        private bool _closeHintShown;
         private Guid? _lastRuleId;
+        private bool? _closeToTray;
 
         public TrayIconHost(
             Window window,
@@ -57,8 +60,8 @@ namespace EverDefault.App.Tray
                 Text = "EverDefault - 正在保护你的设置"
             };
 
-            var menu = new WinForms.ContextMenuStrip();
-            menu.Items.Add("打开", null, (s, e) => ShowWindow());
+            _menu = new WinForms.ContextMenuStrip();
+            _menu.Items.Add("打开", null, (s, e) => ShowWindow());
 
             _pauseItem = new WinForms.ToolStripMenuItem("暂停保护 1 小时");
             _pauseItem.Click += (s, e) =>
@@ -67,22 +70,22 @@ namespace EverDefault.App.Tray
                 if (handler != null)
                     handler();
             };
-            menu.Items.Add(_pauseItem);
+            _menu.Items.Add(_pauseItem);
 
             _durationMenu = new WinForms.ToolStripMenuItem("暂停时长");
             _durationMenu.DropDownItems.Add("15 分钟", null, (s, e) => InvokePauseFor(15));
             _durationMenu.DropDownItems.Add("1 小时", null, (s, e) => InvokePauseFor(60));
             _durationMenu.DropDownItems.Add("8 小时", null, (s, e) => InvokePauseFor(480));
-            menu.Items.Add(_durationMenu);
+            _menu.Items.Add(_durationMenu);
 
-            menu.Items.Add("查看活动", null, (s, e) =>
+            _menu.Items.Add("查看活动", null, (s, e) =>
             {
                 ShowWindow();
                 var handler = _openActivity;
                 if (handler != null)
                     handler();
             });
-            menu.Items.Add("设置", null, (s, e) =>
+            _menu.Items.Add("设置", null, (s, e) =>
             {
                 ShowWindow();
                 var handler = _openSettings;
@@ -90,10 +93,10 @@ namespace EverDefault.App.Tray
                     handler();
             });
 
-            menu.Items.Add(new WinForms.ToolStripSeparator());
-            menu.Items.Add("退出", null, (s, e) => Exit());
+            _menu.Items.Add(new WinForms.ToolStripSeparator());
+            _menu.Items.Add("退出", null, (s, e) => Exit());
 
-            _icon.ContextMenuStrip = menu;
+            _icon.ContextMenuStrip = _menu;
             _icon.DoubleClick += (s, e) => ShowWindow();
             _icon.BalloonTipClicked += (s, e) =>
             {
@@ -109,18 +112,59 @@ namespace EverDefault.App.Tray
                     return;
 
                 e.Cancel = true;
-                _window.Hide();
 
-                if (!_closeHintShown)
+                var behavior = _closeToTray ?? LoadCloseBehavior();
+                if (behavior == null)
                 {
-                    _closeHintShown = true;
-                    ShowNotification(
-                        "EverDefault 仍在后台保护",
-                        "窗口已最小化到系统托盘。双击托盘图标可重新打开，右键可暂停或退出。",
-                        null,
-                        false);
+                    var dialog = new CloseBehaviorDialog
+                    {
+                        Owner = _window.IsVisible ? _window : null
+                    };
+                    var result = dialog.ShowDialog();
+                    if (!result.HasValue)
+                        return;
+
+                    if (dialog.RememberChoice)
+                        CloseToTray = result.Value;
+
+                    behavior = result.Value;
                 }
+
+                if (behavior.Value)
+                {
+                    _window.Hide();
+                    return;
+                }
+
+                Exit();
             };
+
+            SetDarkTheme(ThemeManager.IsDarkEffective);
+        }
+
+        /// <summary>Lets Windows shut the app down without showing the close prompt.</summary>
+        public void AllowShutdown()
+        {
+            _shutdownRequested = true;
+        }
+
+        /// <summary>
+        /// True to hide the main window to the tray when it is closed, false to exit the app.
+        /// Defaults to hiding when the user has not chosen yet (the first close asks).
+        /// </summary>
+        public bool CloseToTray
+        {
+            get
+            {
+                if (_closeToTray.HasValue)
+                    return _closeToTray.Value;
+                return LoadCloseBehavior() ?? true;
+            }
+            set
+            {
+                _closeToTray = value;
+                SaveCloseBehavior(value);
+            }
         }
 
         public void SetState(string text, TrayProtectionState state)
@@ -137,6 +181,17 @@ namespace EverDefault.App.Tray
                     : "暂停保护 1 小时";
         }
 
+        public void SetDarkTheme(bool dark)
+        {
+            _menu.Renderer = new WinForms.ToolStripProfessionalRenderer(new TrayColorTable(dark));
+            var background = dark ? Color.FromArgb(43, 43, 43) : Color.White;
+            var foreground = dark ? Color.FromArgb(240, 240, 240) : Color.FromArgb(26, 26, 26);
+            _menu.BackColor = background;
+            _menu.ForeColor = foreground;
+            ApplyMenuForeColor(_menu.Items, foreground);
+            _menu.Invalidate();
+        }
+
         public void ShowNotification(string title, string text, Guid? ruleId, bool failure)
         {
             if (ruleId.HasValue)
@@ -150,21 +205,80 @@ namespace EverDefault.App.Tray
             _icon.ShowBalloonTip(6000);
         }
 
-        private static System.Drawing.Icon LoadAppIcon()
+        private static void ApplyMenuForeColor(WinForms.ToolStripItemCollection items, Color foreground)
+        {
+            foreach (WinForms.ToolStripItem item in items)
+            {
+                item.ForeColor = foreground;
+                var menuItem = item as WinForms.ToolStripMenuItem;
+                if (menuItem != null && menuItem.DropDownItems.Count > 0)
+                    ApplyMenuForeColor(menuItem.DropDownItems, foreground);
+            }
+        }
+
+        private static string CloseBehaviorPath
+        {
+            get
+            {
+                return Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "EverDefault",
+                    "close-behavior.txt");
+            }
+        }
+
+        /// <summary>Returns true to hide to tray, false to exit, null when not remembered.</summary>
+        private static bool? LoadCloseBehavior()
+        {
+            try
+            {
+                if (!File.Exists(CloseBehaviorPath))
+                    return null;
+
+                var text = File.ReadAllText(CloseBehaviorPath).Trim();
+                if (string.Equals(text, "hide", StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (string.Equals(text, "exit", StringComparison.OrdinalIgnoreCase))
+                    return false;
+            }
+            catch (Exception)
+            {
+                // A broken preference file falls back to asking again.
+            }
+
+            return null;
+        }
+
+        private static void SaveCloseBehavior(bool hideToTray)
+        {
+            try
+            {
+                var directory = Path.GetDirectoryName(CloseBehaviorPath);
+                if (!string.IsNullOrEmpty(directory))
+                    Directory.CreateDirectory(directory);
+                File.WriteAllText(CloseBehaviorPath, hideToTray ? "hide" : "exit");
+            }
+            catch (Exception)
+            {
+                // Preference persistence is optional.
+            }
+        }
+
+        private static Icon LoadAppIcon()
         {
             try
             {
                 var uri = new Uri("pack://application:,,,/EverDefault.App;component/Assets/logo.ico");
                 var resource = Application.GetResourceStream(uri);
                 if (resource != null)
-                    return new System.Drawing.Icon(resource.Stream);
+                    return new Icon(resource.Stream);
             }
             catch (Exception)
             {
                 // Fall back to a system icon below.
             }
 
-            return System.Drawing.SystemIcons.Shield;
+            return SystemIcons.Shield;
         }
 
         private void ShowWindow()
@@ -195,6 +309,72 @@ namespace EverDefault.App.Tray
         {
             _icon.Visible = false;
             _icon.Dispose();
+            _menu.Dispose();
+        }
+
+        private sealed class TrayColorTable : WinForms.ProfessionalColorTable
+        {
+            private readonly bool _dark;
+
+            public TrayColorTable(bool dark)
+            {
+                _dark = dark;
+            }
+
+            public override Color MenuBorder
+            {
+                get { return _dark ? Color.FromArgb(63, 63, 63) : Color.FromArgb(225, 225, 225); }
+            }
+
+            public override Color ToolStripDropDownBackground
+            {
+                get { return _dark ? Color.FromArgb(43, 43, 43) : Color.White; }
+            }
+
+            public override Color ImageMarginGradientBegin
+            {
+                get { return ToolStripDropDownBackground; }
+            }
+
+            public override Color ImageMarginGradientMiddle
+            {
+                get { return ToolStripDropDownBackground; }
+            }
+
+            public override Color ImageMarginGradientEnd
+            {
+                get { return ToolStripDropDownBackground; }
+            }
+
+            public override Color MenuItemSelected
+            {
+                get { return _dark ? Color.FromArgb(56, 56, 56) : Color.FromArgb(226, 226, 226); }
+            }
+
+            public override Color MenuItemSelectedGradientBegin
+            {
+                get { return MenuItemSelected; }
+            }
+
+            public override Color MenuItemSelectedGradientEnd
+            {
+                get { return MenuItemSelected; }
+            }
+
+            public override Color MenuItemBorder
+            {
+                get { return _dark ? Color.FromArgb(76, 158, 232) : Color.FromArgb(45, 125, 210); }
+            }
+
+            public override Color SeparatorDark
+            {
+                get { return _dark ? Color.FromArgb(58, 58, 58) : Color.FromArgb(220, 220, 220); }
+            }
+
+            public override Color SeparatorLight
+            {
+                get { return SeparatorDark; }
+            }
         }
     }
 }

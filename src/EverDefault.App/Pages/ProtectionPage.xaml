@@ -10,7 +10,7 @@
         <StackPanel Grid.Row="0">
             <TextBlock Text="我的保护" Style="{StaticResource PageTitle}" />
             <TextBlock x:Name="Hint" Style="{StaticResource PageHint}"
-                       Text="这里是你正在保护的项目。关掉开关即可暂时停用，点“调整”可以改保护范围。" />
+                       Text="这里是你正在保护的项目。开关用于启用或停用这项保护；“编辑”可调整保护范围；“⋯”里可以临时暂停或删除。" />
 
             <WrapPanel Margin="0,14,0,0">
                 <Button x:Name="ProtectCurrentButton" Content="保护当前默认程序"
@@ -26,18 +26,18 @@
 
             <WrapPanel Margin="0,2,0,0">
                 <Grid Width="220" Margin="0,0,8,6">
-                    <TextBox x:Name="SearchBox" Padding="6,4,26,4" TextChanged="OnSearchChanged"
+                    <TextBox x:Name="SearchBox" Padding="8,4,32,4" TextChanged="OnSearchChanged"
                              AutomationProperties.Name="搜索保护项"
                              ToolTip="按应用名或保护范围搜索。" />
                     <TextBlock x:Name="SearchPlaceholder" Text="搜索应用或文件类型"
-                               Margin="8,0,0,0" VerticalAlignment="Center"
+                               Margin="10,0,0,0" VerticalAlignment="Center"
                                Foreground="{DynamicResource TextMutedBrush}"
                                IsHitTestVisible="False" />
                     <Button x:Name="ClearSearchButton" Content="×" Style="{StaticResource SubtleButton}"
-                            Width="22" Height="22" MinHeight="0" Padding="0" FontSize="14"
+                            Width="28" Height="28" MinHeight="0" Padding="0" FontSize="15"
                             FontFamily="{StaticResource AppFontFamily}"
                             HorizontalAlignment="Right" VerticalAlignment="Center"
-                            Margin="0,0,4,0" Visibility="Collapsed"
+                            Margin="0,0,2,0" Visibility="Collapsed"
                             AutomationProperties.Name="清除搜索" ToolTip="清除搜索"
                             Click="OnClearSearch" />
                 </Grid>
@@ -49,14 +49,22 @@
                     <ComboBoxItem Content="已暂停" Tag="paused" />
                     <ComboBoxItem Content="已停用" Tag="disabled" />
                 </ComboBox>
-                <Button x:Name="PauseAllButton" Style="{StaticResource SubtleButton}"
-                        Content="全部暂停 1 小时" MinWidth="120" Margin="0,0,8,6"
-                        ToolTip="点击暂停 1 小时；右键可选择其他时长" Click="OnPauseAll">
+                <Button x:Name="PauseAllButton" Style="{StaticResource SecondarySplitLeft}"
+                        Content="全部暂停 1 小时" MinWidth="120" Margin="0,0,0,6"
+                        ToolTip="点击暂停全部 1 小时；点右侧箭头可选择其他时长" Click="OnPauseAll" />
+                <Button x:Name="PauseAllMenuButton" Style="{StaticResource SecondarySplitRight}"
+                        Margin="1,0,8,6"
+                        AutomationProperties.Name="选择全部暂停时长" ToolTip="选择全部暂停时长"
+                        Click="OnPauseAllMenu">
+                    <Path Data="M 0 0 L 5 5 L 10 0" Stroke="{DynamicResource TextSecondaryBrush}"
+                          StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                          StrokeLineJoin="Round" HorizontalAlignment="Center" VerticalAlignment="Center"
+                          Margin="0,1,0,0" />
                     <Button.ContextMenu>
                         <ContextMenu>
-                            <MenuItem Header="暂停 15 分钟" Tag="15" Click="OnPauseAllFor" />
-                            <MenuItem Header="暂停 1 小时" Tag="60" Click="OnPauseAllFor" />
-                            <MenuItem Header="暂停 8 小时" Tag="480" Click="OnPauseAllFor" />
+                            <MenuItem Header="暂停全部 15 分钟" Tag="15" Click="OnPauseAllFor" />
+                            <MenuItem Header="暂停全部 1 小时" Tag="60" Click="OnPauseAllFor" />
+                            <MenuItem Header="暂停全部 8 小时" Tag="480" Click="OnPauseAllFor" />
                         </ContextMenu>
                     </Button.ContextMenu>
                 </Button>
@@ -72,7 +80,9 @@
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
 
-            <TextBlock x:Name="EmptyHint" Style="{StaticResource HintText}" Margin="0,8,0,8" />
+            <TextBlock x:Name="EmptyHint" Style="{StaticResource HintText}" Margin="0,18,0,18"
+                       HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"
+                       Visibility="Collapsed" />
 
             <ListBox x:Name="ProtectionList" Grid.Row="1"
                      Background="Transparent" BorderThickness="0" Padding="0"
@@ -99,11 +109,17 @@
                                             Background="{DynamicResource ControlBackgroundBrush}"
                                             BorderBrush="{DynamicResource CardBorderBrush}"
                                             BorderThickness="1">
-                                        <TextBlock Text="{Binding Glyph}"
-                                                   FontFamily="{StaticResource IconFontFamily}"
-                                                   FontSize="19" HorizontalAlignment="Center"
-                                                   VerticalAlignment="Center"
-                                                   Foreground="{DynamicResource AccentBrush}" />
+                                        <Grid>
+                                            <TextBlock x:Name="GlyphText" Text="{Binding Glyph}"
+                                                       FontFamily="{StaticResource IconFontFamily}"
+                                                       FontSize="19" HorizontalAlignment="Center"
+                                                       VerticalAlignment="Center"
+                                                       Foreground="{DynamicResource AccentBrush}" />
+                                            <Image x:Name="AppIcon" Source="{Binding IconSource}"
+                                                   Width="26" Height="26" Stretch="Uniform"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                   Visibility="Collapsed" />
+                                        </Grid>
                                     </Border>
 
                                     <StackPanel Grid.Column="1" Margin="12,0,12,0" VerticalAlignment="Center">
@@ -116,7 +132,8 @@
                                             <Border x:Name="StatusChip" CornerRadius="10" Padding="8,2"
                                                     Background="{DynamicResource SuccessSubtleBrush}"
                                                     ToolTip="{Binding StatusText}">
-                                                <TextBlock x:Name="StatusLabel" Text="保护中" FontSize="{StaticResource FontSizeCaption}"
+                                                <TextBlock x:Name="StatusLabel" Text="{Binding StatusShort}"
+                                                           FontSize="{StaticResource FontSizeCaption}"
                                                            Foreground="{DynamicResource SuccessBrush}" />
                                             </Border>
                                             <TextBlock Text="{Binding ModuleText}" FontSize="{StaticResource FontSizeCaption}"
@@ -129,13 +146,18 @@
                                         <CheckBox Style="{StaticResource ToggleSwitch}"
                                                   IsChecked="{Binding Enabled, Mode=TwoWay}"
                                                   VerticalAlignment="Center" Margin="0,0,10,0"
-                                                  AutomationProperties.Name="启用或停用这项保护"
+                                                  AutomationProperties.Name="{Binding Title, StringFormat='启用或停用 {0} 的保护'}"
                                                   ToolTip="启用或停用这项保护"
                                                   Click="OnToggle" />
-                                        <Button Content="调整" MinWidth="64" Margin="0,0,8,0" Click="OnEdit" />
+                                        <Button x:Name="ResumeButton" Content="恢复" Style="{StaticResource SubtleButton}"
+                                                MinWidth="52" Margin="0,0,8,0" Visibility="Collapsed"
+                                                ToolTip="立即恢复保护" Click="OnResumeItem" />
+                                        <Button Content="编辑" MinWidth="60" Margin="0,0,8,0"
+                                                AutomationProperties.Name="{Binding Title, StringFormat='编辑 {0} 的保护范围'}"
+                                                ToolTip="编辑保护范围" Click="OnEdit" />
                                         <Button Style="{StaticResource AdaptiveIconButton}"
                                                 Content="{DynamicResource IconMoreContent}"
-                                                AutomationProperties.Name="更多操作"
+                                                AutomationProperties.Name="{Binding Title, StringFormat='{}{0} 的更多操作'}"
                                                 ToolTip="更多操作" Click="OnMore">
                                             <Button.ContextMenu>
                                                 <ContextMenu>
@@ -144,7 +166,7 @@
                                                     <MenuItem Header="暂停 8 小时" Tag="480" Click="OnPauseItemFor" />
                                                     <MenuItem Header="恢复保护" Tag="0" Click="OnPauseItemFor" />
                                                     <Separator />
-                                                    <MenuItem Header="停止保护" Click="OnStop"
+                                                    <MenuItem Header="删除保护" Click="OnStop"
                                                               Foreground="{DynamicResource DangerBrush}" />
                                                 </ContextMenu>
                                             </Button.ContextMenu>
@@ -154,12 +176,15 @@
                             </Border>
 
                             <DataTemplate.Triggers>
+                                <DataTrigger Binding="{Binding HasIcon}" Value="True">
+                                    <Setter TargetName="AppIcon" Property="Visibility" Value="Visible" />
+                                    <Setter TargetName="GlyphText" Property="Visibility" Value="Collapsed" />
+                                </DataTrigger>
                                 <DataTrigger Binding="{Binding Enabled}" Value="False">
                                     <Setter TargetName="StatusChip" Property="Background"
                                             Value="{DynamicResource SurfaceHoverBrush}" />
                                     <Setter TargetName="StatusLabel" Property="Foreground"
                                             Value="{DynamicResource TextMutedBrush}" />
-                                    <Setter TargetName="StatusLabel" Property="Text" Value="已停用" />
                                 </DataTrigger>
                                 <MultiDataTrigger>
                                     <MultiDataTrigger.Conditions>
@@ -170,7 +195,7 @@
                                             Value="{DynamicResource WarningSubtleBrush}" />
                                     <Setter TargetName="StatusLabel" Property="Foreground"
                                             Value="{DynamicResource WarningBrush}" />
-                                    <Setter TargetName="StatusLabel" Property="Text" Value="已暂停" />
+                                    <Setter TargetName="ResumeButton" Property="Visibility" Value="Visible" />
                                 </MultiDataTrigger>
                             </DataTemplate.Triggers>
                         </DataTemplate>

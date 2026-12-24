@@ -10,12 +10,14 @@ namespace EverDefault.App.Services
     {
         private readonly Window _owner;
         private readonly Func<bool> _isVisible;
+        private readonly IDialogService _dialogs;
         private bool _busy;
 
-        public UpdateService(Window owner, Func<bool> isVisible)
+        public UpdateService(Window owner, Func<bool> isVisible, IDialogService dialogs)
         {
             _owner = owner;
             _isVisible = isVisible;
+            _dialogs = dialogs;
         }
 
         public async void CheckIfDue(UpdateInterval interval)
@@ -27,12 +29,12 @@ namespace EverDefault.App.Services
             try
             {
                 var info = await UpdateChecker.CheckAsync();
-                if (info != null && info.Available && _isVisible())
+                if (info != null && info.Available && _isVisible() && _dialogs != null)
                 {
-                    var result = MessageBox.Show(_owner,
+                    var open = _dialogs.Confirm(
                         "发现新版本 " + info.LatestTag + "（当前 " + UpdateChecker.CurrentVersion() + "）。\n\n是否打开发布页面？",
-                        "检查更新", MessageBoxButton.YesNo, MessageBoxImage.Information);
-                    if (result == MessageBoxResult.Yes && !string.IsNullOrEmpty(info.ReleaseUrl))
+                        "打开发布页", false);
+                    if (open && !string.IsNullOrEmpty(info.ReleaseUrl))
                         Process.Start(info.ReleaseUrl);
                 }
             }

@@ -126,26 +126,7 @@ namespace EverDefault.App
 
         private static ImageSource LoadIcon(string path)
         {
-            if (string.IsNullOrWhiteSpace(path))
-                return null;
-
-            try
-            {
-                using (var icon = System.Drawing.Icon.ExtractAssociatedIcon(path))
-                {
-                    if (icon == null)
-                        return null;
-
-                    var source = Imaging.CreateBitmapSourceFromHIcon(
-                        icon.Handle, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
-                    source.Freeze();
-                    return source;
-                }
-            }
-            catch (Exception)
-            {
-                return null;
-            }
+            return AppIcons.Load(path);
         }
     }
 }

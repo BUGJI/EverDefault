@@ -35,6 +35,18 @@ namespace EverDefault.App
                 _allItems = ProtectionBuilder.BuildItems(snapshot.Rules.Select(r => r.Rule));
                 ApplyFilter();
             }
+            else if (_allItems.Count > 0)
+            {
+                // Pause deadlines expire without the rule list changing; refresh the chips/buttons.
+                var before = string.Join("|", _allItems.Select(i =>
+                    i.Enabled + ":" + i.Paused + ":" + i.StatusShort));
+                foreach (var item in _allItems)
+                    ProtectionBuilder.ApplyStatus(item);
+                var after = string.Join("|", _allItems.Select(i =>
+                    i.Enabled + ":" + i.Paused + ":" + i.StatusShort));
+                if (!string.Equals(before, after, StringComparison.Ordinal))
+                    ApplyFilter();
+            }
 
             ProtectCurrentButton.IsEnabled = _serviceRunning;
             AddAppButton.IsEnabled = _serviceRunning;
@@ -48,7 +60,9 @@ namespace EverDefault.App
 
         private void UpdateActionButtons()
         {
-            PauseAllButton.IsEnabled = _serviceRunning && _allItems.Count > 0;
+            var canPause = _serviceRunning && _allItems.Any(i => i.Enabled);
+            PauseAllButton.IsEnabled = canPause;
+            PauseAllMenuButton.IsEnabled = canPause;
             ResumeAllButton.IsEnabled = _serviceRunning && _allItems.Any(i => i.Paused);
         }
 
@@ -86,12 +100,16 @@ namespace EverDefault.App
             var filtered = _allItems.Where(x => Matches(x, query, tag)).ToList();
             ProtectionList.ItemsSource = filtered;
 
+            string hintText;
             if (_allItems.Count == 0)
-                EmptyHint.Text = "还没有保护项。点上面的「保护当前默认程序」，几秒钟就能完成。";
+                hintText = "还没有保护项。点上面的「保护当前默认程序」，几秒钟就能完成。";
             else if (filtered.Count == 0)
-                EmptyHint.Text = "没有匹配的保护项，试试其他关键词或筛选条件。";
+                hintText = "没有匹配的保护项，试试其他关键词或筛选条件。";
             else
-                EmptyHint.Text = string.Empty;
+                hintText = string.Empty;
+
+            EmptyHint.Text = hintText;
+            EmptyHint.Visibility = string.IsNullOrEmpty(hintText) ? Visibility.Collapsed : Visibility.Visible;
 
             UpdateActionButtons();
         }
@@ -174,19 +192,35 @@ namespace EverDefault.App
             if (item == null)
                 return;
 
-            var enabled = check.IsChecked == true;
-            foreach (var rule in item.Rules)
-                rule.Enabled = enabled;
-
-            var saved = await SaveRules(item.Rules, enabled ? "已启用保护。" : "已停用保护。", false);
-            if (saved)
+            if (!check.IsEnabled)
                 return;
 
-            foreach (var rule in item.Rules)
-                rule.Enabled = !enabled;
-            item.Enabled = !enabled;
-            check.IsChecked = !enabled;
-            _host.Refresh();
+            var enabled = check.IsChecked == true;
+            check.IsEnabled = false;
+            try
+            {
+                foreach (var rule in item.Rules)
+                    rule.Enabled = enabled;
+
+                var saved = await SaveRules(item.Rules, enabled ? "已启用保护。" : "已停用保护。", false);
+                if (saved)
+                {
+                    ProtectionBuilder.ApplyStatus(item);
+                    UpdateActionButtons();
+                    _host.Refresh();
+                    return;
+                }
+
+                foreach (var rule in item.Rules)
+                    rule.Enabled = !enabled;
+                item.Enabled = !enabled;
+                check.IsChecked = !enabled;
+                _host.Refresh();
+            }
+            finally
+            {
+                check.IsEnabled = true;
+            }
         }
 
         private void OnMore(object sender, RoutedEventArgs e)
@@ -199,6 +233,30 @@ namespace EverDefault.App
             button.ContextMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
             button.ContextMenu.DataContext = button.DataContext;
             button.ContextMenu.IsOpen = true;
+        }
+
+        private void OnPauseAllMenu(object sender, RoutedEventArgs e)
+        {
+            var button = sender as FrameworkElement;
+            if (button == null || button.ContextMenu == null || !button.IsEnabled)
+                return;
+
+            button.ContextMenu.PlacementTarget = button;
+            button.ContextMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+            button.ContextMenu.IsOpen = true;
+        }
+
+        private async void OnResumeItem(object sender, RoutedEventArgs e)
+        {
+            var item = GetItem(sender);
+            if (item == null)
+                return;
+
+            var rules = ProtectionCommands.ResumeRules(item.Rules);
+            if (rules.Count == 0)
+                return;
+
+            await SaveRules(rules, "已恢复保护。");
         }
 
         private async void OnEdit(object sender, RoutedEventArgs e)
@@ -296,15 +354,16 @@ namespace EverDefault.App
             if (item == null)
                 return;
 
-            if (!_host.Confirm("停止保护「" + item.Title + "」？\n之后其他程序修改它时不会再被改回。"))
+            if (!_host.Confirm("删除保护「" + item.Title + "」？\n之后其他程序修改它时不会再被改回。",
+                    "删除保护", true))
                 return;
 
             var ids = item.Rules.Select(r => r.Id.ToString()).ToList();
             var response = await _host.SendAsync(IpcProtocol.CommandDeleteRules, ids);
             if (!response.Success)
-                _host.ShowWarning("保护项没能停止：" + response.Error);
+                _host.ShowWarning("保护项没能删除：" + response.Error);
             else
-                _host.ShowInfo("已停止保护。");
+                _host.ShowInfo("已删除保护。");
 
             _host.Refresh();
         }

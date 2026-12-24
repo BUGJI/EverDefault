@@ -33,7 +33,7 @@
                         <ComboBox x:Name="AppBox" Width="300" DisplayMemberPath="DisplayName"
                                   IsEditable="True" IsTextSearchEnabled="True"
                                   ToolTip="已注册的应用，也可以直接输入名称搜索。" />
-                        <Button Content="浏览..." MinWidth="72" Margin="6,0,0,0" Click="OnBrowse" />
+                        <Button Content="浏览…" MinWidth="72" Margin="6,0,0,0" Click="OnBrowse" />
                         <Button x:Name="ScanAppButton" Content="扫描支持的格式" MinWidth="120"
                                 Margin="6,0,0,0" Click="OnScanApp" />
                     </StackPanel>

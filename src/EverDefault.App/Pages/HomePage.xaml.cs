@@ -18,6 +18,7 @@ namespace EverDefault.App
         private AppSettings _settings;
         private List<RuleRow> _lastRules;
         private List<ActivityItem> _lastLogs;
+        private bool _runBusy;
 
         public HomePage(IAppHost host)
         {
@@ -50,6 +51,7 @@ namespace EverDefault.App
 
                 PauseButton.IsEnabled = false;
                 PauseButton.Content = "暂停 1 小时";
+                PauseMenuButton.IsEnabled = false;
                 RunNowButton.IsEnabled = false;
                 ModeLabel.Text = "未连接";
                 ObservedText.Text = "0";
@@ -61,6 +63,11 @@ namespace EverDefault.App
                 BrowserStateText.Text = "后台保护未运行";
                 DocsStateText.Text = "后台保护未运行";
                 NameSpaceStateText.Text = "后台保护未运行";
+                BrowserButton.IsEnabled = false;
+                DocsButton.IsEnabled = false;
+                NameSpaceButton.IsEnabled = false;
+                BrowserDoneBadge.Visibility = Visibility.Collapsed;
+                DocsDoneBadge.Visibility = Visibility.Collapsed;
                 return;
             }
 
@@ -93,10 +100,11 @@ namespace EverDefault.App
             }
 
             PauseButton.IsEnabled = true;
+            PauseMenuButton.IsEnabled = true;
             PauseButton.Content = paused
                 ? "立即恢复"
                 : monitoring ? "暂停 1 小时" : "恢复保护";
-            RunNowButton.IsEnabled = monitoring;
+            RunNowButton.IsEnabled = monitoring && !_runBusy;
             ReconnectButton.Visibility = Visibility.Collapsed;
 
             ModeLabel.Text = status.HostMode == ServiceHostMode.Service ? "服务模式" : "用户模式";
@@ -164,6 +172,17 @@ namespace EverDefault.App
             _host.Refresh();
         }
 
+        private void OnPauseMenu(object sender, RoutedEventArgs e)
+        {
+            var button = sender as FrameworkElement;
+            if (button == null || button.ContextMenu == null || !button.IsEnabled)
+                return;
+
+            button.ContextMenu.PlacementTarget = button;
+            button.ContextMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+            button.ContextMenu.IsOpen = true;
+        }
+
         private async void OnPauseFor(object sender, RoutedEventArgs e)
         {
             if (_snapshot == null || !_snapshot.ServiceRunning || _snapshot.Status == null)
@@ -193,30 +212,37 @@ namespace EverDefault.App
                 : _snapshot.Rules.Select(r => r.Rule).Where(r => r.Enabled).ToList();
 
             if (rules.Any(RuleApply.IsDestructive) && !_host.Confirm(
-                "立即应用全部会对所有已启用的保护执行一次写回。\n"
-                + "其中包含会删除注册表项的规则，匹配到的项目将被移除。是否继续？"))
+                "立即检查并修复会对所有已启用的保护执行一次写回。\n"
+                + "其中包含会删除注册表项的规则，匹配到的项目将被移除。是否继续？",
+                "开始修复", false))
                 return;
 
-            var response = await _host.SendAsync(IpcProtocol.CommandRunAll);
-            if (!response.Success)
+            _runBusy = true;
+            RunNowButton.IsEnabled = false;
+            try
             {
-                _host.ShowWarning("执行失败：" + response.Error);
-                return;
+                var response = await _host.SendAsync(IpcProtocol.CommandRunAll);
+                if (!response.Success)
+                {
+                    _host.ShowWarning("执行失败：" + response.Error);
+                    return;
+                }
+
+                var result = PipeJson.Deserialize<RunNowResult>(response.Payload);
+                if (result == null)
+                    return;
+
+                if (result.Started && result.Failed == 0)
+                    _host.ShowInfo(result.Message);
+                else
+                    _host.ShowWarning(result.Message);
             }
-
-            var result = PipeJson.Deserialize<RunNowResult>(response.Payload);
-            if (result == null)
+            finally
             {
+                _runBusy = false;
+                ApplySnapshot(_snapshot);
                 _host.Refresh();
-                return;
             }
-
-            if (result.Started && result.Failed == 0)
-                _host.ShowInfo(result.Message);
-            else
-                _host.ShowWarning(result.Message);
-
-            _host.Refresh();
         }
 
         private async void OnTemplate(object sender, RoutedEventArgs e)
@@ -338,22 +364,29 @@ namespace EverDefault.App
             DocsStateText.Text = DescribeAssociation(rules, ".pdf", AssociationKind.FileExtension,
                 docsCovered);
 
-            SetRecommendationButton(BrowserButton, browserCovered, "保护浏览器和邮件");
-            SetRecommendationButton(DocsButton, docsCovered, "保护文档");
+            SetRecommendationState(BrowserButton, BrowserDoneBadge, browserCovered, "保护浏览器和邮件");
+            SetRecommendationState(DocsButton, DocsDoneBadge, docsCovered, "保护文档");
+            if (NameSpaceButton != null)
+                NameSpaceButton.IsEnabled = true;
 
             NameSpaceStateText.Text = rules.Any(r => r.Module == RuleModule.NameSpace)
                 ? "已添加此电脑保护"
                 : "尚未添加";
         }
 
-        private static void SetRecommendationButton(Button button, bool covered, string text)
+        private static void SetRecommendationState(
+            Button button, Border doneBadge, bool covered, string idleText)
         {
-            if (button == null)
-                return;
+            if (button != null)
+            {
+                button.Content = idleText;
+                button.Visibility = covered ? Visibility.Collapsed : Visibility.Visible;
+                button.IsEnabled = true;
+                button.ToolTip = null;
+            }
 
-            button.Content = covered ? "已保护" : text;
-            button.IsEnabled = !covered;
-            button.ToolTip = covered ? "已经保护中，可到「我的保护」里调整。" : null;
+            if (doneBadge != null)
+                doneBadge.Visibility = covered ? Visibility.Visible : Visibility.Collapsed;
         }
 
         private static bool AreTargetsCovered(
@@ -384,8 +417,8 @@ namespace EverDefault.App
                 return "尚未设置默认程序";
 
             return covered
-                ? "当前：" + entry.AppName + " · 已保护"
-                : "当前：" + entry.AppName;
+                ? "当前：" + entry.AppName
+                : "当前：" + entry.AppName + " · 尚未保护";
         }
 
         private void OnOpenActivity(object sender, RoutedEventArgs e)
@@ -398,6 +431,17 @@ namespace EverDefault.App
             var element = sender as FrameworkElement;
             var tag = element == null ? null : element.Tag as string;
             _host.ShowActivity(tag ?? "all");
+        }
+
+        private void OnRecentItemClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        {
+            var element = sender as FrameworkElement;
+            var item = element == null ? null : element.DataContext as ActivityItem;
+            if (item == null)
+                return;
+
+            _host.ShowActivityForRule(item.RuleId);
+            e.Handled = true;
         }
 
         private void OnResolveConflicts(object sender, RoutedEventArgs e)

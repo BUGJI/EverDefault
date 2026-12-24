@@ -28,7 +28,7 @@
                     <TextBlock Text="它做什么" Style="{StaticResource SectionHeader}" />
                     <TextBlock TextWrapping="Wrap" FontSize="{StaticResource FontSizeBody}"
                                Foreground="{DynamicResource TextSecondaryBrush}"
-                               Text="锁定你选择的东西（默认打开程序、This PC 命名空间、任意注册表值），当其他软件改动时由后台服务自动改回。界面只负责配置，真正监控与还原的是后台服务。" />
+                               Text="锁定你选择的东西（默认打开程序、此电脑命名空间、任意注册表值），当其他软件改动时由后台服务自动改回。界面只负责配置，真正监控与还原的是后台服务。" />
                 </StackPanel>
             </Border>
 

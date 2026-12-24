@@ -6,6 +6,7 @@
     <SolidColorBrush x:Key="AccentPressedBrush" Color="#FF2368B0" />
     <SolidColorBrush x:Key="AccentSubtleBrush" Color="#FFE8F1FB" />
     <SolidColorBrush x:Key="AccentTextBrush" Color="#FF1F5FA8" />
+    <SolidColorBrush x:Key="AccentForegroundBrush" Color="#FFFFFFFF" />
 
     <!-- Surfaces -->
     <SolidColorBrush x:Key="WindowBackgroundBrush" Color="#FFF3F3F3" />

@@ -19,6 +19,9 @@ namespace EverDefault.App
         private static bool _listening;
         private static bool _applying;
 
+        /// <summary>Raised after the effective light/dark theme has been applied.</summary>
+        public static event Action<bool> ThemeChanged;
+
         public static ThemeMode Requested { get; private set; } = ThemeMode.System;
 
         public static bool IsDarkEffective
@@ -91,6 +94,10 @@ namespace EverDefault.App
             }
 
             ApplyToOpenWindows();
+
+            var changed = ThemeChanged;
+            if (changed != null)
+                changed(dark);
         }
 
         /// <summary>True when Windows is configured to use light app colours.</summary>
@@ -150,11 +157,37 @@ namespace EverDefault.App
                 ? Color.FromRgb(0x20, 0x20, 0x20)
                 : Color.FromRgb(0xF3, 0xF3, 0xF3);
 
+            // Pick whichever of white / near-black text has higher contrast on the accent.
+            var luminance = RelativeLuminance(baseColor);
+            var whiteContrast = 1.05 / (luminance + 0.05);
+            var darkText = Color.FromRgb(0x0D, 0x0D, 0x0D);
+            var darkContrast = (luminance + 0.05) / (RelativeLuminance(darkText) + 0.05);
+            var onAccent = whiteContrast >= darkContrast ? Colors.White : darkText;
+            var accentText = dark
+                ? Blend(baseColor, Colors.White, 0.32)
+                : Blend(baseColor, Colors.Black, 0.30);
+
             theme["AccentBrush"] = Freeze(baseColor);
             theme["AccentHoverBrush"] = Freeze(Blend(baseColor, Colors.White, dark ? 0.16 : 0.10));
             theme["AccentPressedBrush"] = Freeze(Blend(baseColor, Colors.Black, 0.18));
             theme["AccentSubtleBrush"] = Freeze(Blend(baseColor, background, 0.86));
+            theme["AccentTextBrush"] = Freeze(accentText);
+            theme["AccentForegroundBrush"] = Freeze(onAccent);
             theme[SystemColors.HighlightBrushKey] = Freeze(baseColor);
+            theme[SystemColors.HighlightTextBrushKey] = Freeze(onAccent);
+        }
+
+        private static double RelativeLuminance(Color color)
+        {
+            return 0.2126 * LinearChannel(color.R)
+                   + 0.7152 * LinearChannel(color.G)
+                   + 0.0722 * LinearChannel(color.B);
+        }
+
+        private static double LinearChannel(byte value)
+        {
+            var s = value / 255.0;
+            return s <= 0.03928 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
         }
 
         private static Color? TryGetSystemAccent()

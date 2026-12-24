@@ -4,4 +4,8 @@
     <ProjectReference Include="..\EverDefault.Core\EverDefault.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="EverDefault.Tests" />
+  </ItemGroup>
+
 </Project>

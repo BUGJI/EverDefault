@@ -8,16 +8,35 @@ namespace EverDefault.Service.Hosting
     public sealed class IpcDispatcher
     {
         private readonly EngineHost _host;
+        private readonly Action<string> _trace;
 
-        public IpcDispatcher(EngineHost host)
+        public IpcDispatcher(EngineHost host, Action<string> trace = null)
         {
             _host = host;
+            _trace = trace;
         }
 
-        public IpcResponse Handle(IpcRequest request)
+        public IpcResponse Handle(IpcRequest request, ClientIdentity client)
         {
             if (request == null || string.IsNullOrEmpty(request.Command))
                 return IpcResponse.Fail("empty request");
+
+            var policy = _host.AuthorizationPolicy;
+            var decision = policy.Authorize(request.Command, client);
+            if (decision != IpcAccessDecision.Allow)
+            {
+                var clientSid = client != null ? client.SafeDescription : "unknown";
+                if (_trace != null)
+                {
+                    _trace("ipc authorization denied: command=" + request.Command
+                           + " client=" + clientSid
+                           + " reason=" + decision);
+                }
+
+                return IpcResponse.Fail(decision == IpcAccessDecision.DenyUnauthenticated
+                    ? "authentication required"
+                    : "access denied");
+            }
 
             try
             {
@@ -37,6 +56,9 @@ namespace EverDefault.Service.Hosting
                         var rule = RuleCodec.Deserialize(ruleJson);
                         if (rule == null)
                             return IpcResponse.Fail("invalid rule payload");
+                        var ruleValidationError = RuleTargetValidator.Validate(rule);
+                        if (ruleValidationError != null)
+                            return IpcResponse.Fail(ruleValidationError);
                         _host.SaveRule(rule);
                         return IpcResponse.Ok();
 
@@ -51,6 +73,9 @@ namespace EverDefault.Service.Hosting
                             var parsed = RuleCodec.Deserialize(json);
                             if (parsed == null)
                                 return IpcResponse.Fail("invalid rule payload in batch");
+                            var validationError = RuleTargetValidator.Validate(parsed);
+                            if (validationError != null)
+                                return IpcResponse.Fail(validationError);
                             rules.Add(parsed);
                         }
 
@@ -149,6 +174,9 @@ namespace EverDefault.Service.Hosting
                         var runRule = RuleCodec.Deserialize(runRuleJson);
                         if (runRule == null)
                             return IpcResponse.Fail("invalid rule payload");
+                        var runRuleValidationError = RuleTargetValidator.Validate(runRule);
+                        if (runRuleValidationError != null)
+                            return IpcResponse.Fail(runRuleValidationError);
                         return IpcResponse.Ok(PipeJson.Serialize(_host.SaveRuleAndRun(runRule)));
 
                     case IpcProtocol.CommandSaveRulesAndRun:
@@ -163,6 +191,9 @@ namespace EverDefault.Service.Hosting
                             var parsed = RuleCodec.Deserialize(json);
                             if (parsed == null)
                                 return IpcResponse.Fail("invalid rule payload in batch");
+                            var runValidationError = RuleTargetValidator.Validate(parsed);
+                            if (runValidationError != null)
+                                return IpcResponse.Fail(runValidationError);
                             savedRules.Add(parsed);
                         }
 

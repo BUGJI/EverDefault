@@ -9,12 +9,15 @@ namespace EverDefault.Ipc
     /// <summary>
     /// Listens on a named pipe and dispatches each request to the supplied handler.
     /// One pool worker per connected client; clients are short-lived request/response calls.
+    /// The server authenticates every connection before dispatching any command.
     /// </summary>
     public sealed class PipeServer : IDisposable
     {
         private readonly object _sync = new object();
         private readonly string _pipeName;
-        private readonly Func<IpcRequest, IpcResponse> _handler;
+        private readonly ServiceHostMode _mode;
+        private readonly Func<IpcRequest, ClientIdentity, IpcResponse> _handler;
+        private readonly Func<NamedPipeServerStream, ClientIdentity> _authenticate;
         private readonly ManualResetEvent _stop = new ManualResetEvent(false);
         private readonly List<NamedPipeServerStream> _clients = new List<NamedPipeServerStream>();
 
@@ -24,10 +27,16 @@ namespace EverDefault.Ipc
 
         public event Action<string> Log;
 
-        public PipeServer(string pipeName, Func<IpcRequest, IpcResponse> handler)
+        public PipeServer(
+            string pipeName,
+            ServiceHostMode mode,
+            Func<IpcRequest, ClientIdentity, IpcResponse> handler,
+            Func<NamedPipeServerStream, ClientIdentity> authenticator = null)
         {
             _pipeName = pipeName;
-            _handler = handler;
+            _mode = mode;
+            _handler = handler ?? throw new ArgumentNullException(nameof(handler));
+            _authenticate = authenticator ?? PipeClientAuthenticator.Authenticate;
         }
 
         public void Start()
@@ -56,7 +65,7 @@ namespace EverDefault.Ipc
                 NamedPipeServerStream server = null;
                 try
                 {
-                    server = PipeSecurityFactory.CreateServer(_pipeName);
+                    server = PipeSecurityFactory.CreateServer(_pipeName, _mode);
 
                     lock (_sync)
                     {
@@ -106,6 +115,7 @@ namespace EverDefault.Ipc
 
         private void HandleClient(NamedPipeServerStream client)
         {
+            ClientIdentity clientIdentity = null;
             try
             {
                 using (client)
@@ -116,11 +126,30 @@ namespace EverDefault.Ipc
                         if (json == null)
                             break;
 
+                        if (clientIdentity == null)
+                        {
+                            try
+                            {
+                                clientIdentity = _authenticate(client);
+                            }
+                            catch (Exception ex)
+                            {
+                                Log?.Invoke("pipe auth failed: " + ex.Message);
+                                return;
+                            }
+
+                            if (clientIdentity == null || !clientIdentity.IsAuthenticated)
+                            {
+                                Log?.Invoke("pipe auth failed: unauthenticated client");
+                                return;
+                            }
+                        }
+
                         IpcResponse response;
                         try
                         {
                             var request = PipeFraming.Deserialize<IpcRequest>(json);
-                            response = _handler(request) ?? IpcResponse.Fail("no handler response");
+                            response = _handler(request, clientIdentity) ?? IpcResponse.Fail("no handler response");
                         }
                         catch (Exception ex)
                         {

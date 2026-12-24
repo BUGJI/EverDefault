@@ -37,5 +37,12 @@ namespace EverDefault.Core.Model
 
         /// <summary>Service context: apply per-user rules to all loaded profiles or just one.</summary>
         public UserScopeMode TargetUserScope { get; set; } = UserScopeMode.AllUsers;
+
+        /// <summary>
+        /// Additional user or group SIDs explicitly authorized for state-changing service-mode
+        /// IPC commands. SYSTEM and Administrators are always allowed; empty means no extra users.
+        /// </summary>
+        public System.Collections.Generic.List<string> ServiceAuthorizedSids { get; set; } =
+            new System.Collections.Generic.List<string>();
     }
 }

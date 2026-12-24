@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using EverDefault.Core.Engine;
 using EverDefault.Core.Model;
@@ -25,19 +26,36 @@ namespace EverDefault.Service.Hosting
     /// </summary>
     public sealed class RegistryWatchManager : IDisposable
     {
+        // REG_NOTIFY_CHANGE_LAST_SET (0x4) | REG_NOTIFY_CHANGE_NAME (0x1)
+        private const int DefaultNotifyFilter = 0x00000004 | 0x00000001;
+
+        internal delegate RegistryWatcher WatcherFactory(RegistryHiveRoot root, string subKeyPath);
+
+        private readonly object _lifecycleSync = new object();
         private readonly object _sync = new object();
         private readonly List<Registration> _registrations = new List<Registration>();
+        private readonly List<WatchDiagnostic> _diagnostics = new List<WatchDiagnostic>();
         private readonly Action<RuleBase, IRuleModuleHandler> _onChanged;
         private readonly Action<string> _trace;
+        private readonly WatcherFactory _factory;
         private long _generation;
         private bool _disposed;
 
         public RegistryWatchManager(
             Action<RuleBase, IRuleModuleHandler> onChanged,
             Action<string> trace)
+            : this(onChanged, trace, null)
+        {
+        }
+
+        internal RegistryWatchManager(
+            Action<RuleBase, IRuleModuleHandler> onChanged,
+            Action<string> trace,
+            WatcherFactory factory)
         {
             _onChanged = onChanged;
             _trace = trace;
+            _factory = factory ?? DefaultCreateWatcher;
         }
 
         public int ActiveCount
@@ -49,15 +67,34 @@ namespace EverDefault.Service.Hosting
             }
         }
 
+        /// <summary>
+        /// Effective watch targets from the most recent rebuild, including failures and
+        /// ancestor fallbacks. Consumers can use this to distinguish exact watches.
+        /// </summary>
+        public IReadOnlyList<WatchDiagnostic> Diagnostics
+        {
+            get
+            {
+                lock (_sync)
+                    return _diagnostics.ToList().AsReadOnly();
+            }
+        }
+
         public void Rebuild(IEnumerable<WatchPlan> plans)
         {
-            lock (_sync)
+            lock (_lifecycleSync)
             {
-                StopAllLocked();
+                Interlocked.Increment(ref _generation);
+                var old = DetachRegistrations();
+                DisposeRegistrations(old);
+
+                lock (_sync)
+                    _diagnostics.Clear();
+
                 if (_disposed)
                     return;
 
-                var generation = Interlocked.Increment(ref _generation);
+                var generation = Interlocked.Read(ref _generation);
                 foreach (var plan in plans ?? new List<WatchPlan>())
                 {
                     if (plan != null && plan.Rule != null && plan.Target != null)
@@ -68,26 +105,37 @@ namespace EverDefault.Service.Hosting
 
         public void StopAll()
         {
-            lock (_sync)
-                StopAllLocked();
+            lock (_lifecycleSync)
+            {
+                Interlocked.Increment(ref _generation);
+                var old = DetachRegistrations();
+                DisposeRegistrations(old);
+            }
         }
 
-        private void StopAllLocked()
+        private List<Registration> DetachRegistrations()
         {
-            Interlocked.Increment(ref _generation);
-            foreach (var registration in _registrations)
+            lock (_sync)
+            {
+                var copy = _registrations.ToList();
+                _registrations.Clear();
+                return copy;
+            }
+        }
+
+        private void DisposeRegistrations(List<Registration> registrations)
+        {
+            foreach (var registration in registrations)
             {
                 try
                 {
                     registration.Watcher.Dispose();
                 }
-                catch
+                catch (Exception ex)
                 {
-                    // watcher teardown is best-effort
+                    Raise("watcher teardown for '" + registration.RequestedPath + "': " + ex.Message);
                 }
             }
-
-            _registrations.Clear();
         }
 
         private void StartWatcher(WatchPlan plan, long generation)
@@ -99,58 +147,111 @@ namespace EverDefault.Service.Hosting
             }
             catch (Exception ex)
             {
-                Raise("invalid watch path '" + plan.Target.KeyPath + "': " + ex.Message);
+                RecordFailure(plan.Target.KeyPath, null, "invalid-watch-path", 0, ex.Message);
                 return;
             }
 
-            var subKey = path.SubKey;
+            var requestedSubKey = path.SubKey ?? string.Empty;
+            var subKey = requestedSubKey;
             RegistryWatcher watcher = null;
 
             // If the exact key does not exist yet, walk up to the nearest existing ancestor so
-            // that creating the key later still triggers the rule.
+            // that creating the key later still triggers the rule. Only a genuine missing-key
+            // failure may fall back; access denied and other errors are registration failures.
             while (watcher == null)
             {
-                using (var hive = OpenHive(path.Hive))
+                try
                 {
-                    if (hive == null)
-                        return;
-
-                    try
-                    {
-                        watcher = new RegistryWatcher(hive, subKey);
-                    }
-                    catch (Exception)
-                    {
-                        watcher = null;
-                    }
+                    watcher = _factory(path.Hive, subKey);
                 }
-
-                if (watcher != null)
-                    break;
-
-                var slash = subKey.LastIndexOf('\\');
-                if (slash < 0)
+                catch (RegistryWatchException ex)
                 {
-                    Raise("cannot watch '" + plan.Target.KeyPath + "': no existing ancestor");
+                    if (ex.Kind != RegistryWatchFailureKind.KeyNotFound)
+                    {
+                        RecordFailure(
+                            plan.Target.KeyPath,
+                            string.IsNullOrEmpty(subKey) ? null : FullPath(path.Hive, subKey),
+                            ex.Kind.ToString(),
+                            ex.Win32Error,
+                            ex.Message);
+                        return;
+                    }
+
+                    var slash = subKey.LastIndexOf('\\');
+                    if (slash < 0)
+                    {
+                        RecordFailure(
+                            plan.Target.KeyPath,
+                            null,
+                            ex.Kind.ToString(),
+                            ex.Win32Error,
+                            "no existing ancestor: " + ex.Message);
+                        return;
+                    }
+
+                    subKey = subKey.Substring(0, slash);
+                }
+                catch (Exception ex)
+                {
+                    RecordFailure(
+                        plan.Target.KeyPath,
+                        string.IsNullOrEmpty(subKey) ? null : FullPath(path.Hive, subKey),
+                        RegistryWatchFailureKind.Other.ToString(),
+                        0,
+                        ex.Message);
                     return;
                 }
-
-                subKey = subKey.Substring(0, slash);
             }
 
-            if (!string.Equals(subKey, path.SubKey, StringComparison.OrdinalIgnoreCase))
-                Raise("watching closest existing ancestor: " + subKey + " (for " + plan.Target.KeyPath + ")");
+            var exact = string.Equals(subKey, requestedSubKey, StringComparison.OrdinalIgnoreCase);
+            var effectivePath = FullPath(path.Hive, subKey);
+            var diagnostic = new WatchDiagnostic
+            {
+                RequestedPath = plan.Target.KeyPath,
+                EffectivePath = effectivePath,
+                Mode = exact ? WatchMode.Exact : WatchMode.AncestorFallback,
+                Reason = exact ? "key-found" : "target-missing-nearest-existing-ancestor"
+            };
 
             var registration = new Registration
             {
                 Rule = plan.Rule,
                 Handler = plan.Handler,
-                Watcher = watcher
+                Watcher = watcher,
+                RequestedPath = plan.Target.KeyPath,
+                EffectivePath = effectivePath,
+                Diagnostic = diagnostic
             };
 
             watcher.Changed += (sender, args) => OnWatcherChanged(registration, generation);
-            watcher.Start();
-            _registrations.Add(registration);
+            watcher.Error += (sender, args) => OnWatcherError(registration, args != null ? args.Error : null);
+
+            try
+            {
+                watcher.Start();
+            }
+            catch (Exception ex)
+            {
+                try
+                {
+                    watcher.Dispose();
+                }
+                catch (Exception)
+                {
+                }
+
+                RecordFailure(plan.Target.KeyPath, effectivePath, "start-failed", 0, ex.Message);
+                return;
+            }
+
+            lock (_sync)
+            {
+                _registrations.Add(registration);
+                _diagnostics.Add(diagnostic);
+            }
+
+            if (!exact)
+                Raise(diagnostic.ToString());
         }
 
         private void OnWatcherChanged(Registration registration, long generation)
@@ -172,11 +273,72 @@ namespace EverDefault.Service.Hosting
             });
         }
 
+        private void OnWatcherError(Registration registration, RegistryWatchException error)
+        {
+            if (error == null)
+                return;
+
+            RecordFailure(
+                registration.RequestedPath,
+                registration.EffectivePath,
+                error.Kind.ToString(),
+                error.Win32Error,
+                error.Message);
+        }
+
+        private void RecordFailure(
+            string requestedPath,
+            string effectivePath,
+            string failureKind,
+            int win32Error,
+            string reason)
+        {
+            var diagnostic = new WatchDiagnostic
+            {
+                RequestedPath = requestedPath,
+                EffectivePath = effectivePath,
+                Mode = WatchMode.Failed,
+                FailureKind = failureKind,
+                Win32Error = win32Error,
+                Reason = reason
+            };
+
+            lock (_sync)
+                _diagnostics.Add(diagnostic);
+
+            Raise("watch registration failed for '" + requestedPath + "' ("
+                  + failureKind + (win32Error != 0 ? ", Win32 " + win32Error : string.Empty)
+                  + "): " + reason);
+        }
+
         private void Raise(string message)
         {
             var handler = _trace;
             if (handler != null)
                 handler(message);
+        }
+
+        private static string FullPath(RegistryHiveRoot root, string subKey)
+        {
+            return RegPath.HiveName(root)
+                   + (string.IsNullOrEmpty(subKey) ? string.Empty : "\\" + subKey);
+        }
+
+        private static RegistryWatcher DefaultCreateWatcher(RegistryHiveRoot root, string subKeyPath)
+        {
+            using (var hive = OpenHive(root))
+            {
+                if (hive == null)
+                {
+                    throw new RegistryWatchException(
+                        RegistryWatchFailureKind.Other,
+                        FullPath(root, subKeyPath),
+                        0,
+                        "failed to open registry hive: " + RegPath.HiveName(root));
+                }
+
+                return new RegistryWatcher(hive, subKeyPath, DefaultNotifyFilter);
+            }
         }
 
         private static Win32.RegistryKey OpenHive(RegistryHiveRoot root)
@@ -201,10 +363,15 @@ namespace EverDefault.Service.Hosting
 
         public void Dispose()
         {
-            lock (_sync)
+            lock (_lifecycleSync)
             {
+                if (_disposed)
+                    return;
+
                 _disposed = true;
-                StopAllLocked();
+                Interlocked.Increment(ref _generation);
+                var old = DetachRegistrations();
+                DisposeRegistrations(old);
             }
         }
 
@@ -213,6 +380,9 @@ namespace EverDefault.Service.Hosting
             public RuleBase Rule;
             public IRuleModuleHandler Handler;
             public RegistryWatcher Watcher;
+            public string RequestedPath;
+            public string EffectivePath;
+            public WatchDiagnostic Diagnostic;
             public int Pending;
         }
     }

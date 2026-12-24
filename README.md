@@ -155,7 +155,7 @@ EverDefault 会持续回写，但某些系统更新会重置 `UserChoice`。若�
 
 ## 已知限制
 
-- `UserChoice` 哈希算法在 Win10 / Win11 验证通过；Win7 / Win8 走传统关联路径。Win11 某些新版本可能改用另一套算法，若无效请反馈。
+- `UserChoice` 哈希算法已用 Windows 生成的黄金向量验证：Windows 10 19045.6456 / 19045.7291、Windows 11 26300.10251 全部匹配；Windows 8.1 build 9600 实测使用不同哈希算法，走传统关联路径；Windows 7 未验证。详见 [UserChoice hash compatibility](docs/USERCHOICE_HASH_COMPATIBILITY.md)。若新版本无效，请附系统版本并补充采集向量。
 - 仅处理已加载的用户配置单元（已注销用户不处理）。
 - 服务在需要接管受保护键时，会把键的属主改为 `SYSTEM`（已为用户补回完全控制）。
 - 通知只提示「检测到修改」以及被改成哪个应用，不显示具体是哪个进程写入的：注册表变更通知本身不携带进程信息。

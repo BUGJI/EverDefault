@@ -12,4 +12,8 @@
     <Reference Include="System.ServiceProcess" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="EverDefault.Tests" />
+  </ItemGroup>
+
 </Project>

@@ -7,12 +7,26 @@ using EverDefault.Core.Os;
 
 namespace EverDefault.Service.Hosting
 {
-    /// <summary>Immutable view of the current rule set and its detected conflicts.</summary>
+    /// <summary>
+    /// Immutable view of the current rule set and its detected conflicts.
+    ///
+    /// Mutability contract:
+    /// - The snapshot owns a private canonical copy of every rule and conflict report.
+    /// - Collection properties return read-only views backed by private copies.
+    /// - Rule and conflict properties return defensive deep copies on each access, so a
+    ///   consumer mutation cannot alter the published snapshot or any later snapshot read.
+    /// - RuleBase itself remains mutable for editing/serialization at the IPC/UI boundary.
+    /// </summary>
     public sealed class RuleCatalogSnapshot
     {
+        private readonly List<RuleBase> _rules;
+        private readonly List<ConflictReport> _reports;
+        private readonly HashSet<Guid> _conflictingIds;
+        private readonly IReadOnlyCollection<Guid> _conflictingView;
+
         public static readonly RuleCatalogSnapshot Empty = new RuleCatalogSnapshot(
-            new List<RuleBase>().AsReadOnly(),
-            new List<ConflictReport>().AsReadOnly(),
+            new List<RuleBase>(),
+            new List<ConflictReport>(),
             new HashSet<Guid>());
 
         public RuleCatalogSnapshot(
@@ -20,16 +34,104 @@ namespace EverDefault.Service.Hosting
             IReadOnlyList<ConflictReport> reports,
             HashSet<Guid> conflicting)
         {
-            Rules = rules;
-            ConflictReports = reports;
-            Conflicting = conflicting;
+            _rules = RuleClone.CloneAll(rules);
+
+            var byId = new Dictionary<Guid, RuleBase>();
+            foreach (var rule in _rules)
+            {
+                if (!byId.ContainsKey(rule.Id))
+                    byId.Add(rule.Id, rule);
+            }
+
+            _reports = new List<ConflictReport>();
+            if (reports != null)
+            {
+                foreach (var report in reports)
+                {
+                    if (report == null)
+                        continue;
+
+                    var first = ResolveRule(report.First, byId);
+                    var second = ResolveRule(report.Second, byId);
+                    _reports.Add(new ConflictReport
+                    {
+                        First = first,
+                        Second = second,
+                        Description = report.Description
+                    });
+                }
+            }
+
+            _conflictingIds = new HashSet<Guid>();
+            if (conflicting != null)
+            {
+                foreach (var id in conflicting)
+                    _conflictingIds.Add(id);
+            }
+
+            // Conflict reports are part of the snapshot contract too: include any rule ids
+            // carried by report objects even if a caller forgot to list them in the set.
+            foreach (var report in _reports)
+            {
+                if (report.First != null)
+                    _conflictingIds.Add(report.First.Id);
+                if (report.Second != null)
+                    _conflictingIds.Add(report.Second.Id);
+            }
+
+            _conflictingView = new List<Guid>(_conflictingIds).AsReadOnly();
         }
 
-        public IReadOnlyList<RuleBase> Rules { get; private set; }
+        /// <summary>
+        /// Defensive deep copies of the snapshot rules. Mutating the returned list or any
+        /// returned rule cannot affect the catalog snapshot.
+        /// </summary>
+        public IReadOnlyList<RuleBase> Rules
+        {
+            get { return RuleClone.CloneAll(_rules).AsReadOnly(); }
+        }
 
-        public IReadOnlyList<ConflictReport> ConflictReports { get; private set; }
+        /// <summary>Defensive copies of the detected conflict reports.</summary>
+        public IReadOnlyList<ConflictReport> ConflictReports
+        {
+            get
+            {
+                var copies = new List<ConflictReport>(_reports.Count);
+                foreach (var report in _reports)
+                {
+                    copies.Add(new ConflictReport
+                    {
+                        First = RuleClone.Clone(report.First),
+                        Second = RuleClone.Clone(report.Second),
+                        Description = report.Description
+                    });
+                }
 
-        public HashSet<Guid> Conflicting { get; private set; }
+                return copies.AsReadOnly();
+            }
+        }
+
+        /// <summary>Ids involved in any conflict; the returned collection is read-only.</summary>
+        public IReadOnlyCollection<Guid> Conflicting
+        {
+            get { return _conflictingView; }
+        }
+
+        public bool IsConflicting(Guid ruleId)
+        {
+            return _conflictingIds.Contains(ruleId);
+        }
+
+        private static RuleBase ResolveRule(RuleBase reportRule, Dictionary<Guid, RuleBase> canonical)
+        {
+            if (reportRule == null)
+                return null;
+
+            RuleBase match;
+            return canonical.TryGetValue(reportRule.Id, out match)
+                ? match
+                : RuleClone.Clone(reportRule);
+        }
     }
 
     /// <summary>
@@ -53,9 +155,10 @@ namespace EverDefault.Service.Hosting
 
         public RuleCatalogSnapshot Rebuild(IEnumerable<RuleBase> rules)
         {
-            var list = (rules ?? Enumerable.Empty<RuleBase>())
-                .Where(r => r != null)
-                .ToList();
+            // Clone before conflict detection so callers mutating their input list/rules
+            // concurrently cannot race the snapshot publication.
+            var list = RuleClone.CloneAll(
+                (rules ?? Enumerable.Empty<RuleBase>()).Where(r => r != null));
 
             var reports = _detector.Detect(list).ToList();
             var conflicting = new HashSet<Guid>();
@@ -84,7 +187,7 @@ namespace EverDefault.Service.Hosting
                 return false;
 
             var snapshot = Current;
-            if (snapshot.Conflicting.Contains(rule.Id))
+            if (snapshot.IsConflicting(rule.Id))
                 return false;
 
             if (handlerExists != null && !handlerExists(rule.Module))

@@ -36,6 +36,8 @@ namespace EverDefault.Service.Hosting
         private readonly RuleExecutionService _execution;
         private readonly NameSpaceOperations _nameSpaces;
         private readonly object _reloadSync = new object();
+        private volatile IpcAuthorizationPolicy _authorization =
+            new IpcAuthorizationPolicy(ServiceHostMode.User, null);
 
         private Timer _userWatch;
         private Timer _logMaintenance;
@@ -50,6 +52,11 @@ namespace EverDefault.Service.Hosting
 
         /// <summary>Set by the program entry point: temporary console (User) or installed service.</summary>
         public ServiceHostMode HostMode { get; set; } = ServiceHostMode.User;
+
+        internal IpcAuthorizationPolicy AuthorizationPolicy
+        {
+            get { return _authorization; }
+        }
 
         public EngineHost(
             IRuleStore rules,
@@ -106,7 +113,10 @@ namespace EverDefault.Service.Hosting
             _metrics.SetLogLastId(_log.LastId);
             _logMaintenance = new Timer(OnLogMaintenanceTick, null, 60000, 3600000);
 
-            _pipe = new PipeServer(IpcProtocol.PipeName, new IpcDispatcher(this).Handle);
+            _pipe = new PipeServer(
+                IpcProtocol.PipeName,
+                HostMode,
+                new IpcDispatcher(this, RaiseTrace).Handle);
             _pipe.Log += RaiseTrace;
             _pipe.Start();
 
@@ -126,6 +136,7 @@ namespace EverDefault.Service.Hosting
                 Interlocked.Increment(ref _rulesRevision);
 
                 var settings = _settings.Load();
+                _authorization = new IpcAuthorizationPolicy(HostMode, settings.ServiceAuthorizedSids);
                 _userScope = new UserScope(settings.TargetUserScope);
                 _scopeSids = _userScope.Sids
                     .OrderBy(s => s, StringComparer.OrdinalIgnoreCase)

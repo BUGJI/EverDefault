@@ -208,6 +208,9 @@ namespace EverDefault.Ipc
         /// <summary>Number of attempted rules that finished without an exception.</summary>
         public int Succeeded { get; set; }
 
+        /// <summary>Number of attempted rules that only partially covered their targets.</summary>
+        public int Partial { get; set; }
+
         /// <summary>Number of attempted rules that raised an exception.</summary>
         public int Failed { get; set; }
 

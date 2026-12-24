@@ -18,6 +18,10 @@ namespace EverDefault.Registry.UserChoice
     ///
     /// Reference (public domain / Unlicense):
     ///   https://github.com/default-username-was-already-taken/set-fileassoc
+    ///
+    /// Verified against Windows-generated golden vectors for Windows 10 22H2 (19045.x)
+    /// and Windows 11 (26300.x). Windows 8.1 (9600) uses a different hash and is not
+    /// handled by this implementation. See docs/USERCHOICE_HASH_COMPATIBILITY.md.
     /// </summary>
     public static class UserChoiceHashAlgorithm
     {

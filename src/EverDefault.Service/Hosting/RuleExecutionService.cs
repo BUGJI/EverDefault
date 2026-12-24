@@ -80,7 +80,10 @@ namespace EverDefault.Service.Hosting
             {
                 try
                 {
-                    return handler.Handle(rule, origin) ?? RuleRunOutcome.Ok();
+                    var outcome = handler.Handle(rule, origin) ?? RuleRunOutcome.Ok();
+                    if ((!outcome.Succeeded || outcome.IsPartial) && !string.IsNullOrEmpty(outcome.Error))
+                        Raise("rule '" + (rule != null ? rule.Name : "?") + "': " + outcome.Error);
+                    return outcome;
                 }
                 catch (Exception ex)
                 {
@@ -186,6 +189,7 @@ namespace EverDefault.Service.Hosting
             }
 
             var succeeded = 0;
+            var partial = 0;
             var failed = 0;
             var list = rules ?? new List<RuleBase>();
 
@@ -200,8 +204,11 @@ namespace EverDefault.Service.Hosting
                         continue;
                     }
 
-                    if (RunRule(rule, handler, ChangeOrigin.Manual, honorPause: false).Succeeded)
+                    var outcome = RunRule(rule, handler, ChangeOrigin.Manual, honorPause: false);
+                    if (outcome.Succeeded)
                         succeeded++;
+                    else if (outcome.IsPartial)
+                        partial++;
                     else
                         failed++;
                 }
@@ -218,7 +225,9 @@ namespace EverDefault.Service.Hosting
             }
 
             var skipped = Math.Max(0, total - list.Count);
-            var message = "已执行 " + (succeeded + failed) + " 条规则：完成 " + succeeded + " 条";
+            var message = "已执行 " + (succeeded + partial + failed) + " 条规则：完成 " + succeeded + " 条";
+            if (partial > 0)
+                message += "，部分完成 " + partial + " 条";
             if (failed > 0)
                 message += "，出错 " + failed + " 条";
             if (skipped > 0)
@@ -231,6 +240,7 @@ namespace EverDefault.Service.Hosting
                 Queued = list.Count,
                 Skipped = skipped,
                 Succeeded = succeeded,
+                Partial = partial,
                 Failed = failed,
                 Message = message
             };

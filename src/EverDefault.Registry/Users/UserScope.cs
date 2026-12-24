@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Security.Principal;
 using EverDefault.Core.Model;
 using EverDefault.Registry.Access;
 using Win32 = Microsoft.Win32;
@@ -12,9 +11,13 @@ namespace EverDefault.Registry.Users
     /// All operations go through HKEY_USERS\&lt;SID&gt; so the same code path works for an
     /// interactive user and for a service enforcing rules for logged-on users.
     /// </summary>
-    public sealed class UserScope
+    public class UserScope
     {
         private readonly List<string> _sids = new List<string>();
+
+        protected UserScope()
+        {
+        }
 
         public UserScope(UserScopeMode mode)
         {
@@ -42,12 +45,12 @@ namespace EverDefault.Registry.Users
 
         public bool IsSystem { get; private set; }
 
-        public IReadOnlyList<string> Sids
+        public virtual IReadOnlyList<string> Sids
         {
             get { return _sids; }
         }
 
-        public Win32.RegistryKey OpenHive(string sid, bool writable = false)
+        public virtual Win32.RegistryKey OpenHive(string sid, bool writable = false)
         {
             return Win32.Registry.Users.OpenSubKey(sid, writable);
         }
@@ -81,7 +84,7 @@ namespace EverDefault.Registry.Users
             }
 
             var users = RegPath.HiveName(RegistryHiveRoot.Users);
-            foreach (var sid in _sids)
+            foreach (var sid in Sids)
             {
                 var root = users + "\\" + sid;
                 yield return string.IsNullOrEmpty(parsed.SubKey) ? root : root + "\\" + parsed.SubKey;
@@ -92,7 +95,7 @@ namespace EverDefault.Registry.Users
         {
             try
             {
-                var user = WindowsIdentity.GetCurrent().User;
+                var user = System.Security.Principal.WindowsIdentity.GetCurrent().User;
                 return user == null ? null : user.Value;
             }
             catch (Exception)
@@ -105,8 +108,9 @@ namespace EverDefault.Registry.Users
         {
             try
             {
-                var user = WindowsIdentity.GetCurrent().User;
-                return user != null && user.IsWellKnown(WellKnownSidType.LocalSystemSid);
+                var user = System.Security.Principal.WindowsIdentity.GetCurrent().User;
+                return user != null && user.IsWellKnown(
+                    System.Security.Principal.WellKnownSidType.LocalSystemSid);
             }
             catch (Exception)
             {

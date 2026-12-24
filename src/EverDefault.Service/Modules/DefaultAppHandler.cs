@@ -94,32 +94,99 @@ namespace EverDefault.Service.Modules
             if (scope == null)
                 return RuleRunOutcome.Failed("用户范围未就绪");
 
-            var failed = false;
-            foreach (var sid in scope.Sids)
+            var coverage = new RuleRunCoverage();
+            var sids = scope.Sids ?? new List<string>();
+            foreach (var sid in sids)
             {
-                using (var hive = scope.OpenHive(sid, true))
+                if (!string.IsNullOrWhiteSpace(sid))
+                    coverage.Targeted++;
+            }
+
+            if (coverage.Targeted == 0)
+            {
+                _ctx.WriteTrace("default app rule '" + (rule.Name ?? "?") + "': no targeted user hives");
+                return RuleRunOutcome.Ok(coverage);
+            }
+
+            foreach (var sid in sids)
+            {
+                if (string.IsNullOrWhiteSpace(sid))
+                    continue;
+
+                Microsoft.Win32.RegistryKey hive = null;
+                try
                 {
-                    if (hive == null)
+                    hive = scope.OpenHive(sid, true);
+                }
+                catch (Exception ex)
+                {
+                    coverage.Failed++;
+                    coverage.Issues.Add(new RuleRunIssue { Sid = sid, Reason = "access-failed" });
+                    _ctx.WriteTrace("user hive open failed for " + sid + ": " + ex.GetType().Name);
+                    _ctx.WriteLog(rule, @"HKEY_USERS\" + sid, "(user hive)",
+                        null, null, "Restore", "failed", origin,
+                        "user hive could not be opened: " + sid + " (" + ex.GetType().Name + ": " + ex.Message + ")");
+                    continue;
+                }
+
+                if (hive == null)
+                {
+                    coverage.Skipped++;
+                    coverage.Issues.Add(new RuleRunIssue { Sid = sid, Reason = "hive-not-loaded" });
+                    _ctx.WriteTrace("user hive not loaded or inaccessible, skipping: " + sid);
+                    _ctx.WriteLog(rule, @"HKEY_USERS\" + sid, "(user hive)",
+                        null, null, "Restore", "skipped", origin,
+                        "user hive not loaded or inaccessible: " + sid);
+                    continue;
+                }
+
+                try
+                {
+                    using (hive)
                     {
-                        _ctx.WriteTrace("user hive not loaded, skipping: " + sid);
-                        continue;
+                        coverage.Processed++;
+                        var userPrefix = @"HKEY_USERS\" + sid + @"\";
+                        var userFailed = false;
+
+                        if (app.HasDesiredProgId()
+                            && !EnforceExtensions(rule, app, hive, sid, userPrefix, origin))
+                            userFailed = true;
+
+                        if (app.HasDesiredProtocolProgId()
+                            && !EnforceProtocols(rule, app, hive, sid, userPrefix, origin))
+                            userFailed = true;
+
+                        if (userFailed)
+                        {
+                            coverage.Failed++;
+                            coverage.Issues.Add(new RuleRunIssue { Sid = sid, Reason = "enforcement-failed" });
+                        }
                     }
-
-                    var userPrefix = @"HKEY_USERS\" + sid + @"\";
-
-                    if (app.HasDesiredProgId()
-                        && !EnforceExtensions(rule, app, hive, sid, userPrefix, origin))
-                        failed = true;
-
-                    if (app.HasDesiredProtocolProgId()
-                        && !EnforceProtocols(rule, app, hive, sid, userPrefix, origin))
-                        failed = true;
+                }
+                catch (Exception ex)
+                {
+                    coverage.Failed++;
+                    coverage.Issues.Add(new RuleRunIssue { Sid = sid, Reason = "processing-failed" });
+                    _ctx.WriteTrace("user hive processing failed for " + sid + ": " + ex.Message);
+                    _ctx.WriteLog(rule, @"HKEY_USERS\" + sid, "(user hive)",
+                        null, null, "Restore", "failed", origin,
+                        "user hive processing failed: " + sid + " (" + ex.Message + ")");
                 }
             }
 
-            return failed
-                ? RuleRunOutcome.Failed("部分默认应用未能还原")
-                : RuleRunOutcome.Ok();
+            var summary = "默认应用执行覆盖不完整：目标 " + coverage.Targeted
+                          + "，已处理 " + coverage.Processed
+                          + "，跳过 " + coverage.Skipped
+                          + "，失败 " + coverage.Failed
+                          + "（" + coverage.Describe() + "）";
+
+            if (coverage.Failed > 0)
+                return RuleRunOutcome.Failed(summary, coverage);
+
+            if (coverage.Skipped > 0)
+                return RuleRunOutcome.Partial(summary, coverage);
+
+            return RuleRunOutcome.Ok(coverage);
         }
 
         private bool EnforceExtensions(

@@ -46,8 +46,6 @@
 
         <StackPanel Grid.Row="0">
             <TextBlock Text="我的保护" Style="{StaticResource PageTitle}" />
-            <TextBlock x:Name="Hint" Style="{StaticResource PageHint}"
-                       Text="这里是你正在保护的项目。开关用于启用或停用这项保护；“编辑”可调整保护范围；“⋯”里可以临时暂停或删除。" />
 
             <WrapPanel Margin="0,14,0,0">
                 <Button x:Name="ProtectCurrentButton" Content="保护当前默认程序"

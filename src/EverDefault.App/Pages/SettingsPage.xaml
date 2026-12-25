@@ -10,8 +10,7 @@
         <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
             <StackPanel>
                 <TextBlock Text="设置" Style="{StaticResource PageTitle}" />
-                <TextBlock x:Name="Hint" Style="{StaticResource PageHint}"
-                           Text="修改会立即生效并自动保存。" />
+                <TextBlock x:Name="Hint" Style="{StaticResource PageHint}" Text="" />
 
                 <Border Style="{StaticResource CardPanel}" Margin="0,14,0,0">
                     <StackPanel>
@@ -20,8 +19,6 @@
                         <CheckBox x:Name="StartupBox" Content="随系统启动（开机自启）" Margin="0,5" />
                         <CheckBox x:Name="HideToTrayBox" Content="开机后隐藏到托盘" Margin="26,5,0,5" />
                         <CheckBox x:Name="NotificationsBox" Content="拦截时用气泡通知我" Margin="0,5" />
-                        <TextBlock Style="{StaticResource HintText}" Margin="26,0,0,5"
-                                   Text="关闭后完全静默，但仍会在后台保护并记录。" />
 
                         <DockPanel Margin="0,8,0,0">
                             <TextBlock Text="主题" Style="{StaticResource FieldLabel}" />
@@ -39,9 +36,6 @@
                                       AutomationProperties.Name="关闭主窗口时的行为"
                                       ToolTip="隐藏到托盘后仍会在后台继续保护；退出程序会同时退出托盘图标。" />
                         </DockPanel>
-                        <TextBlock Style="{StaticResource HintText}" FontSize="{StaticResource FontSizeCaption}"
-                                   Margin="0,4,0,0"
-                                   Text="关闭主窗口时的行为会立即生效。隐藏到托盘后仍会在后台继续保护。" />
 
                         <Button x:Name="RunWizardButton" Content="重新运行首次设置向导…"
                                 Style="{StaticResource SubtleButton}" HorizontalAlignment="Left"
@@ -74,8 +68,6 @@
                 <Border Style="{StaticResource CardPanel}" Margin="0,10,0,0">
                     <StackPanel>
                         <TextBlock Text="备份与数据" Style="{StaticResource SectionHeader}" />
-                        <TextBlock Style="{StaticResource HintText}" Margin="0,4,0,0"
-                                   Text="备份会把全部保护项保存为 JSON；恢复是追加导入，不会覆盖已有规则。" />
                         <WrapPanel Margin="0,10,0,0">
                             <Button Content="备份保护…" MinWidth="108" Margin="0,0,8,6" Click="OnBackup" />
                             <Button Content="恢复备份…" MinWidth="108" Margin="0,0,8,6" Click="OnRestore" />
@@ -94,13 +86,9 @@
                                 <CheckBox x:Name="AdvancedModeBox"
                                           Content="显示原始规则页（默认应用 / 此电脑 / 自定义注册表）"
                                           Margin="0,2,0,8" />
-                                <TextBlock Style="{StaticResource HintText}" Margin="0,0,0,4"
-                                           Text="打开后会立即生效，左侧会出现原始规则页，适合需要精确控制注册表的用户。" />
 
                                 <TextBlock Text="运行模式" Style="{StaticResource SectionHeader}" Margin="0,14,0,0" />
                                 <TextBlock x:Name="ModeStatusText" Style="{StaticResource HintText}" Margin="0,4,0,0" />
-                                <TextBlock Style="{StaticResource HintText}" Margin="0,6,0,0"
-                                           Text="用户模式：随登录启动，仅守护当前用户，无需管理员权限。&#10;服务模式：作为 Windows 服务在开机时启动，可守护系统级设置与所有用户；需要管理员权限。" />
                                 <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
                                     <Button x:Name="InstallServiceButton" Content="安装为服务模式…" MinWidth="158"
                                             Margin="0,0,8,0" Click="OnInstallService" />

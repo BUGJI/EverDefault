@@ -15,9 +15,6 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <TextBlock Grid.Row="0" Style="{StaticResource HintText}"
-                   Text="选择常见格式分组与目标应用。扫描后，EverDefault 会为组内每个扩展名解析出该应用对应的 ProgId（例如 .png → BandiView.png），并生成一条按分组聚合的规则，之后可在规则页统一修改。" />
-
         <Grid Grid.Row="1" Margin="0,12,0,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="230" />

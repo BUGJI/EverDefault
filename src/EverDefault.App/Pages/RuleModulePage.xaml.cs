@@ -31,7 +31,6 @@ namespace EverDefault.App
             RulesList.ItemsSource = _viewRows;
 
             TitleText.Text = Display.Module(module);
-            DescText.Text = Describe(module);
             TestRuleMenuItem.Visibility = module == RuleModule.CustomRegistry
                 ? Visibility.Visible
                 : Visibility.Collapsed;
@@ -59,19 +58,6 @@ namespace EverDefault.App
             Editor.ResetRequested += OnEditorReset;
 
             UpdateButtons();
-        }
-
-        private static string Describe(RuleModule module)
-        {
-            switch (module)
-            {
-                case RuleModule.DefaultApp:
-                    return "锁定文件类型的默认打开程序，被其他软件改动后自动还原。";
-                case RuleModule.NameSpace:
-                    return "检测并删除“此电脑/桌面”下多余的自定义命名空间项。";
-                default:
-                    return "按键模式监控任意注册表值，可按基线或期望值还原/删除/仅记录。";
-            }
         }
 
         public void ApplySnapshot(RefreshSnapshot snapshot)
@@ -139,13 +125,11 @@ namespace EverDefault.App
                 : "显示 " + filtered.Count + " / " + _allRows.Count + " 条";
 
             if (!_serviceRunning)
-                EmptyHint.Text = "后台服务未运行，无法读取规则。";
+                EmptyHint.Text = "后台服务未运行。";
             else if (_allRows.Count == 0)
-                EmptyHint.Text = _module == RuleModule.DefaultApp
-                    ? "还没有默认应用规则。点“新建”创建第一条，或点“更多…”从分组/应用格式导入。"
-                    : "还没有规则。点“新建”创建第一条" + (_module == RuleModule.CustomRegistry ? "，或在“更多…”中创建测试规则。" : "。");
+                EmptyHint.Text = "还没有规则。";
             else if (filtered.Count == 0)
-                EmptyHint.Text = "没有匹配的规则，试试其他关键词或筛选条件。";
+                EmptyHint.Text = "没有匹配的规则。";
             else
                 EmptyHint.Text = string.Empty;
 

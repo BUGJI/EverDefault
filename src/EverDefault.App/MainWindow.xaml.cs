@@ -371,8 +371,8 @@ namespace EverDefault.App
 
             ServiceBanner.Visibility = snapshot.ServiceRunning ? Visibility.Collapsed : Visibility.Visible;
             ServiceBannerText.Text = snapshot.ServiceStarting
-                ? "正在启动后台保护，请稍候…"
-                : "后台保护未运行，保护可能没有生效。以下显示的是上次读取到的数据。";
+                ? "正在启动后台保护…"
+                : "后台保护未运行";
             ServiceBannerButton.Visibility = snapshot.ServiceStarting
                 ? Visibility.Collapsed
                 : Visibility.Visible;
@@ -715,7 +715,7 @@ namespace EverDefault.App
             if (state == "disabled")
             {
                 GuardBannerGlyph.Text = "\uE7BA";
-                GuardBannerText.Text = "保护已关闭：当前不会拦截对默认程序的修改。";
+                GuardBannerText.Text = "保护已关闭";
                 GuardBannerButton.Content = "去开启保护";
                 _pauseTimer.Stop();
             }
@@ -745,8 +745,7 @@ namespace EverDefault.App
                 return;
             }
 
-            GuardBannerText.Text = "保护已暂停：暂停期间默认程序被修改不会自动改回，还剩 "
-                                   + FormatRemaining(remaining) + " 自动恢复。";
+            GuardBannerText.Text = "保护已暂停，剩余 " + FormatRemaining(remaining) + " 自动恢复。";
         }
 
         private static string FormatRemaining(TimeSpan remaining)

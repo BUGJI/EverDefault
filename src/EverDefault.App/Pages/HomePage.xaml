@@ -47,8 +47,6 @@
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel>
             <TextBlock Text="主页" Style="{StaticResource PageTitle}" />
-            <TextBlock Style="{StaticResource PageHint}"
-                       Text="EverDefault 会守住你选择的默认程序，被其他程序改动时自动改回。" />
 
             <!-- Status stage: switches between calm, paused/off and attention tones. -->
             <Border x:Name="HeroCard" Style="{StaticResource CardPanel}" Margin="0,14,0,0" Padding="20,18">
@@ -150,10 +148,6 @@
             <!-- Compact statistics ribbon: one card instead of three heavy tiles. -->
             <Border Style="{StaticResource CardPanel}" Padding="6,6,6,4" Margin="0,10,0,0">
                 <Grid>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="1" />
@@ -235,19 +229,12 @@
                                        VerticalAlignment="Top" Margin="0,3,0,0" />
                         </Grid>
                     </Button>
-
-                    <TextBlock Grid.Row="1" Grid.ColumnSpan="5" Style="{StaticResource HintText}"
-                               FontSize="{StaticResource FontSizeCaption}"
-                               HorizontalAlignment="Right" Margin="8,2,8,2"
-                               Text="统计自本次后台保护启动以来（重启后台后重新计数）" />
                 </Grid>
             </Border>
 
             <!-- Recommendations collapse into one slim row once everything is covered. -->
             <StackPanel x:Name="RecommendSection" Margin="0,16,0,0">
-                <TextBlock Text="推荐保护" Style="{StaticResource SectionHeader}" Margin="0,0,0,2" />
-                <TextBlock Style="{StaticResource HintText}" Margin="0,0,0,10"
-                           Text="前两项可一键保护你现在正在使用的程序；整理此电脑会打开清理向导。" />
+                <TextBlock Text="推荐保护" Style="{StaticResource SectionHeader}" Margin="0,0,0,10" />
 
                 <UniformGrid Columns="3">
                     <Border Style="{StaticResource CardPanel}" Margin="0,0,10,0">
@@ -270,10 +257,8 @@
                                 <TextBlock Text="浏览器和邮件" FontWeight="SemiBold" FontSize="14"
                                            VerticalAlignment="Center" Margin="10,0,0,0" />
                             </StackPanel>
-                            <TextBlock Grid.Row="1" Style="{StaticResource HintText}" Margin="0,8,0,0"
-                                       Text="守住网页和邮件链接的默认程序。" />
                             <TextBlock Grid.Row="2" x:Name="BrowserStateText" Style="{StaticResource HintText}"
-                                       Margin="0,4,0,0" Foreground="{DynamicResource AccentTextBrush}" />
+                                       Margin="0,8,0,0" Foreground="{DynamicResource AccentTextBrush}" />
                             <StackPanel Grid.Row="4" Orientation="Horizontal" Margin="0,12,0,0">
                                 <Button x:Name="BrowserButton" Content="保护浏览器和邮件" Tag="browser"
                                         Click="OnTemplate" ToolTipService.ShowOnDisabled="True" />
@@ -309,10 +294,8 @@
                                 <TextBlock Text="PDF 和文档" FontWeight="SemiBold" FontSize="14"
                                            VerticalAlignment="Center" Margin="10,0,0,0" />
                             </StackPanel>
-                            <TextBlock Grid.Row="1" Style="{StaticResource HintText}" Margin="0,8,0,0"
-                                       Text="防止 PDF、Word、Excel 打开方式被换掉。" />
                             <TextBlock Grid.Row="2" x:Name="DocsStateText" Style="{StaticResource HintText}"
-                                       Margin="0,4,0,0" Foreground="{DynamicResource AccentTextBrush}" />
+                                       Margin="0,8,0,0" Foreground="{DynamicResource AccentTextBrush}" />
                             <StackPanel Grid.Row="4" Orientation="Horizontal" Margin="0,12,0,0">
                                 <Button x:Name="DocsButton" Content="保护文档" Tag="docs"
                                         Click="OnTemplate" ToolTipService.ShowOnDisabled="True" />
@@ -348,10 +331,8 @@
                                 <TextBlock Text="整理此电脑" FontWeight="SemiBold" FontSize="14"
                                            VerticalAlignment="Center" Margin="10,0,0,0" />
                             </StackPanel>
-                            <TextBlock Grid.Row="1" Style="{StaticResource HintText}" Margin="0,8,0,0"
-                                       Text="扫描并按风险分级清理多余图标。" />
                             <TextBlock Grid.Row="2" x:Name="NameSpaceStateText" Style="{StaticResource HintText}"
-                                       Margin="0,4,0,0" Foreground="{DynamicResource AccentTextBrush}" />
+                                       Margin="0,8,0,0" Foreground="{DynamicResource AccentTextBrush}" />
                             <Button Grid.Row="4" x:Name="NameSpaceButton" Content="打开清理向导" Tag="thispc"
                                     Click="OnTemplate" HorizontalAlignment="Left" Margin="0,12,0,0" />
                         </Grid>
@@ -371,13 +352,9 @@
                                        Foreground="{DynamicResource SuccessBrush}"
                                        HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
-                        <StackPanel Margin="10,0,12,0" VerticalAlignment="Center">
-                            <TextBlock Text="推荐保护都已完成" FontWeight="SemiBold"
-                                       FontSize="{StaticResource FontSizeSection}" />
-                            <TextBlock Style="{StaticResource HintText}" FontSize="{StaticResource FontSizeCaption}"
-                                       Margin="0,1,0,0"
-                                       Text="这些项目都在守护中。想保护更多文件类型或应用，可以继续添加。" />
-                        </StackPanel>
+                        <TextBlock Text="推荐保护都已完成" FontWeight="SemiBold"
+                                   FontSize="{StaticResource FontSizeSection}" VerticalAlignment="Center"
+                                   Margin="10,0,12,0" />
                     </StackPanel>
                 </DockPanel>
             </Border>
@@ -397,7 +374,7 @@
                                    HorizontalAlignment="Center" />
                         <TextBlock Style="{StaticResource HintText}" Margin="0,6,0,0"
                                    HorizontalAlignment="Center"
-                                   Text="还没有活动。保护生效后，这里会显示每一次拦截。" />
+                                   Text="暂无活动" />
                     </StackPanel>
 
                     <ItemsControl x:Name="RecentList" Margin="0,2,0,0">

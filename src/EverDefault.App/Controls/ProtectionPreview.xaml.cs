@@ -28,7 +28,7 @@ namespace EverDefault.App
             TitleText.Text = string.IsNullOrWhiteSpace(appName) ? "当前默认程序" : appName;
             DetailText.Text = items.Count == 0
                 ? "还没有选择要保护的项目。"
-                : "这些项目被其他程序改动时，会自动改回。";
+                : string.Empty;
 
             SetIcon(appPath, "\uE8B7");
             SetChips(items);
@@ -49,7 +49,7 @@ namespace EverDefault.App
         public void ShowSettings(string title, IEnumerable<KeyValuePair<string, string>> values, string hint)
         {
             TitleText.Text = title;
-            DetailText.Text = "检测到修改时，会改回下面的值。";
+            DetailText.Text = string.Empty;
             HintText.Text = hint ?? string.Empty;
 
             SetGlyph("\uE713");

@@ -136,7 +136,7 @@ namespace EverDefault.App
                 return;
             }
 
-            Hint.Text = "修改会立即生效并自动保存。";
+            Hint.Text = string.Empty;
 
             if (!_loaded)
                 LoadAsync();

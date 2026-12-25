@@ -16,7 +16,7 @@
         </Grid.RowDefinitions>
 
         <TextBlock Grid.Row="0" Style="{StaticResource HintText}"
-                   Text="下面这些保护项互相冲突，EverDefault 暂时不会执行它们。停用其中一条即可恢复。" />
+                   Text="停用其中一条即可恢复。" />
 
         <ListBox x:Name="RuleList" Grid.Row="1" Margin="0,12,0,0">
             <ListBox.ItemTemplate>

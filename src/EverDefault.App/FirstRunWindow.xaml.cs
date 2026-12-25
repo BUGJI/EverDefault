@@ -192,9 +192,9 @@ namespace EverDefault.App
 
             recommendation.Available = app != null && !covered;
             recommendation.Detail = covered
-                ? (app == null ? "已经在保护中。" : "当前：" + app + "。已经在保护中。")
+                ? (app == null ? "已保护" : app + " · 已保护")
                 : app == null
-                    ? "尚未设置默认程序，暂时跳过。"
+                    ? "未设置默认程序"
                     : "当前：" + app;
             recommendation.IsSelected = app != null && !covered;
 

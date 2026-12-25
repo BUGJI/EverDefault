@@ -76,9 +76,6 @@ namespace EverDefault.App
             ClearButton.IsEnabled = snapshot.ServiceRunning && _items.Count > 0;
             SearchBox.IsEnabled = snapshot.ServiceRunning;
             ClearSearchButton.IsEnabled = snapshot.ServiceRunning;
-            Hint.Text = snapshot.ServiceRunning
-                ? "EverDefault 每次改回设置都会记在这里。"
-                : "后台服务未运行，以下为上次读取到的记录。";
 
             if (!logsChanged && ActivityList.ItemsSource == null)
                 ApplyFilter();
@@ -274,7 +271,7 @@ namespace EverDefault.App
             var hint = list.Count == 0
                 ? (_filter == "all" && query.Length == 0
                     ? EmptyNoActivityText
-                    : "没有匹配的活动记录，试试其他关键词或筛选条件。")
+                    : "没有匹配的活动记录。")
                 : string.Empty;
             EmptyHint.Text = hint;
             EmptyHint.Visibility = string.IsNullOrEmpty(hint) ? Visibility.Collapsed : Visibility.Visible;

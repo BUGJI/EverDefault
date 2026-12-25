@@ -16,10 +16,7 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <TextBlock Grid.Row="0" Style="{StaticResource HintText}"
-                   Text="输入扩展名，或选择一个文件。EverDefault 会读取它现在的默认程序并守住。" />
-
-        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,12,0,0">
+        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,0">
             <TextBox x:Name="ExtensionBox" Width="180" TextChanged="OnTextChanged"
                      ToolTip="例如 .pdf 或 pdf" />
             <Button Content="选择文件…" MinWidth="90" Margin="8,0,0,0" Click="OnBrowse" />

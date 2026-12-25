@@ -882,8 +882,7 @@ namespace EverDefault.App
                         ? "当前默认程序"
                         : names.Count == 1 ? names[0] : string.Join(" / ", names);
 
-                    Preview.ShowDefaultApp(appName, path, targets,
-                        "启用后不会改变现在的默认设置；只有被其他程序改动时才改回。");
+                    Preview.ShowDefaultApp(appName, path, targets, string.Empty);
                 }
                 else
                 {
@@ -944,8 +943,7 @@ namespace EverDefault.App
                     ? "还没有勾选要清理的项目。"
                     : "将移除选中的 " + selected.Count + " 个项目（安全 " + safe
                       + (needsCheck > 0 ? "、需确认 " + needsCheck : string.Empty) + "）。";
-                NsPreview.ShowMessage("\uE8B7", "整理此电脑", detail,
-                    "系统项不会出现在可删除范围；删除前会自动备份，可在整理此电脑页恢复。");
+                NsPreview.ShowMessage("\uE8B7", "整理此电脑", detail, string.Empty);
             }
 
             var handler = SelectionChanged;

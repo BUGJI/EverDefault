@@ -16,10 +16,7 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <TextBlock Grid.Row="0" Style="{StaticResource HintText}"
-                   Text="选择一个应用并扫描，EverDefault 会自动找出它为哪些文件类型注册了打开方式，并按 ProgId 分组。勾选需要的分组后会合并为一条规则，每个扩展名各自记录对应的 ProgId。" />
-
-        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,12,0,0">
+        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,0">
             <ComboBox x:Name="AppBox" Width="400" DisplayMemberPath="DisplayName"
                       SelectionChanged="OnAppChanged"
                       ToolTip="检测到的已注册应用。" />

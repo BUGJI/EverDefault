@@ -31,9 +31,6 @@
                     <TextBlock Text="定时轮询（秒）" Style="{StaticResource FieldLabel}" />
                     <TextBox x:Name="IntervalBox" Text="60" />
                 </DockPanel>
-                <TextBlock x:Name="IntervalHint"
-                           Text="提示：定时模式仅在无法使用事件监听时使用；一般保持“监控”即可。"
-                           Style="{StaticResource HintText}" Margin="0,4,0,0" />
                 <CheckBox x:Name="EnabledBox" Content="启用此规则" IsChecked="True" Margin="0,6,0,0" />
             </StackPanel>
         </Border>
@@ -45,7 +42,6 @@
                     <Grid>
                         <StackPanel x:Name="AppSection">
                             <TextBlock Text="目标应用" Style="{StaticResource SectionHeader}" />
-                            <TextBlock Text="锁定选定文件类型的默认打开程序。" Style="{StaticResource HintText}" Margin="0,0,0,8" />
                             <DockPanel Margin="0,3">
                                 <TextBlock Text="目标应用" Style="{StaticResource FieldLabel}"
                                            ToolTip="这组文件类型要统一使用的应用名称（仅作标识，可留空）。" />
@@ -90,12 +86,11 @@
                             <CheckBox x:Name="FileAssocBox" Content="同时维护传统文件关联(Classes)" IsChecked="True" Margin="0,4,0,0" />
                             <TextBlock x:Name="AppMapHint" Style="{StaticResource HintText}" Margin="0,6,0,0"
                                        Visibility="Collapsed"
-                                       Text="该分组按扩展名分别记录 ProgId（例如 .png → BandiView.png）；此处无需填写单一 ProgId。" />
+                                       Text="该分组按扩展名分别记录 ProgId。" />
                         </StackPanel>
 
                         <StackPanel x:Name="NsSection" Visibility="Collapsed">
-                            <TextBlock Text="删除目标" Style="{StaticResource SectionHeader}" />
-                            <TextBlock Text="检测并删除“此电脑/桌面”下的自定义命名空间项。" Style="{StaticResource HintText}" Margin="0,0,0,8" />
+                            <TextBlock Text="删除目标" Style="{StaticResource SectionHeader}" Margin="0,0,0,8" />
                             <DockPanel Margin="0,3">
                                 <TextBlock Text="路径（每行一条）" Style="{StaticResource FieldLabel}" VerticalAlignment="Top" />
                                 <Button DockPanel.Dock="Right" Content="选择…" MinWidth="72" Margin="8,0,0,0" Click="OnPickNameSpaceKey" />
@@ -118,13 +113,12 @@
                             </DockPanel>
                             <TextBlock x:Name="NsScopeWarning" Style="{StaticResource DangerText}"
                                        TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"
-                                       Text="警告：同时删除 CLSID 会移除该组件的 COM 注册信息，可能影响其它功能。仅在确认是残留项时使用；删除前会自动备份。" />
+                                       Text="警告：同时删除 CLSID 会移除该组件的 COM 注册信息，可能影响其它功能。删除前会自动备份。" />
                             <CheckBox x:Name="RefreshShellBox" Content="删除后刷新资源管理器（SHChangeNotify）" Margin="0,6,0,0" />
                         </StackPanel>
 
                         <StackPanel x:Name="CustomSection" Visibility="Collapsed">
-                            <TextBlock Text="监控目标" Style="{StaticResource SectionHeader}" />
-                            <TextBlock Text="按基线或期望值监控任意注册表项。" Style="{StaticResource HintText}" Margin="0,0,0,8" />
+                            <TextBlock Text="监控目标" Style="{StaticResource SectionHeader}" Margin="0,0,0,8" />
                             <DockPanel Margin="0,3">
                                 <TextBlock Text="键（每行，支持 *）" Style="{StaticResource FieldLabel}" VerticalAlignment="Top" />
                                 <Button DockPanel.Dock="Right" Content="从注册表选择…" MinWidth="120" Margin="8,0,0,0" Click="OnPickCustomKey" />
@@ -160,7 +154,7 @@
                                            ToolTip="仅“写策略”动作使用：把期望值写到该键，由系统策略强制。例如 HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer。HKCU 会按目标用户展开。" />
                                 <TextBox x:Name="PolicyKeyBox" />
                             </DockPanel>
-                            <TextBlock Text="“*”匹配子键层：Foo\* 指 Foo 的子键；监控 Foo 自身的值写 Foo（不带 \*）。"
+                            <TextBlock Text="“*”匹配子键层：Foo\* 指 Foo 的子键；监控 Foo 自身请写 Foo。"
                                        Style="{StaticResource HintText}" Margin="0,6,0,0" />
                         </StackPanel>
                     </Grid>
@@ -171,7 +165,7 @@
                 <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="320">
                     <TextBlock Text="未选择规则" Style="{StaticResource SectionHeader}"
                                HorizontalAlignment="Center" />
-                    <TextBlock Text="从左侧选择一条规则开始编辑，或点击“新建”创建一条。"
+                    <TextBlock Text="从左侧选择一条规则，或点击“新建”。"
                                Style="{StaticResource HintText}" TextAlignment="Center" Margin="0,6,0,0" />
                 </StackPanel>
             </Border>

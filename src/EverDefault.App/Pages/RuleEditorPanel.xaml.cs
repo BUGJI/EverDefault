@@ -591,7 +591,6 @@ namespace EverDefault.App
         {
             var mode = ModeBox.SelectedValue is RuleMode ? (RuleMode)ModeBox.SelectedValue : RuleMode.Monitor;
             IntervalRow.Visibility = mode == RuleMode.Schedule ? Shown : Hidden;
-            IntervalHint.Visibility = mode == RuleMode.Schedule ? Shown : Hidden;
 
             var custom = _module == RuleModule.CustomRegistry;
             ActionRow.Visibility = custom ? Hidden : Shown;

@@ -128,9 +128,9 @@ namespace EverDefault.App
 
             string hintText;
             if (_allItems.Count == 0)
-                hintText = "还没有保护项。点上面的「保护当前默认程序」，几秒钟就能完成。";
+                hintText = "还没有保护项。";
             else if (filtered.Count == 0)
-                hintText = "没有匹配的保护项，试试其他关键词或筛选条件。";
+                hintText = "没有匹配的保护项。";
             else
                 hintText = string.Empty;
 

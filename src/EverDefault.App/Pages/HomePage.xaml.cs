@@ -40,14 +40,14 @@ namespace EverDefault.App
                 if (snapshot.ServiceStarting)
                 {
                     StatusTitle.Text = "正在启动后台保护…";
-                    StatusDetail.Text = "首次启动或刚安装后需要几秒，请稍候。";
+                    StatusDetail.Text = string.Empty;
                     ReconnectButton.Visibility = Visibility.Collapsed;
                     SetTone("WarningSubtleBrush", "WarningBrush", "\uE769");
                 }
                 else
                 {
                     StatusTitle.Text = "后台保护未运行";
-                    StatusDetail.Text = "点击“重试连接”启动后台保护。";
+                    StatusDetail.Text = string.Empty;
                     ReconnectButton.Visibility = Visibility.Visible;
                     SetTone("DangerSubtleBrush", "DangerBrush", "\uE7BA");
                 }
@@ -93,7 +93,7 @@ namespace EverDefault.App
             if (!monitoring)
             {
                 StatusTitle.Text = "保护已关闭";
-                StatusDetail.Text = "开启后才会继续守住这些设置。";
+                StatusDetail.Text = string.Empty;
                 SetTone("WarningSubtleBrush", "WarningBrush", "\uE7BA");
             }
             else if (paused)
@@ -107,16 +107,16 @@ namespace EverDefault.App
             {
                 StatusTitle.Text = "正在保护，但有情况需要处理";
                 StatusDetail.Text = ruleCount == 0
-                    ? "还没有保护项，先从下面的推荐开始。"
-                    : "共 " + ruleCount + " 条保护规则 · 请看下方需要处理的项目。";
+                    ? "还没有保护项。"
+                    : "共 " + ruleCount + " 条规则。";
                 SetTone("WarningSubtleBrush", "WarningBrush", "\uE7BA");
             }
             else
             {
                 StatusTitle.Text = "正在保护你的设置";
                 StatusDetail.Text = ruleCount == 0
-                    ? "还没有保护项，先从下面的推荐开始。"
-                    : "共 " + ruleCount + " 条保护规则 · 有程序改动时会自动改回。";
+                    ? "还没有保护项。"
+                    : "共 " + ruleCount + " 条规则。";
                 SetTone("SuccessSubtleBrush", "SuccessBrush", "\uE73E");
             }
 

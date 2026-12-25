@@ -173,6 +173,15 @@
                             Click="OnImport" />
                     <Border Width="1" Height="18" Background="{DynamicResource BorderSoftBrush}"
                             VerticalAlignment="Center" Margin="6,0" />
+                    <Button x:Name="PaletteButton" Style="{StaticResource SubtleButton}"
+                            MinHeight="28" Padding="8,2" FontSize="{StaticResource FontSizeCaption}"
+                            VerticalAlignment="Center" Margin="0,0,6,0"
+                            shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                            AutomationProperties.Name="打开命令面板"
+                            ToolTip="打开命令面板 (Ctrl+K)：跳转页面、执行操作或搜索保护项"
+                            Click="OnOpenPalette">
+                        <TextBlock Text="命令  Ctrl+K" />
+                    </Button>
                     <Button Content="{DynamicResource IconRefreshContent}" Style="{StaticResource AdaptiveIconButton}"
                             VerticalAlignment="Center" Margin="0,0,6,0"
                             shell:WindowChrome.IsHitTestVisibleInChrome="True"
@@ -192,18 +201,40 @@
             </Grid>
         </Border>
 
-        <Border x:Name="ServiceBanner" Grid.Row="1" Visibility="Collapsed"
-                Background="{DynamicResource WarningSubtleBrush}"
-                BorderBrush="{DynamicResource WarningBrush}" BorderThickness="0,0,0,1"
-                Padding="16,8">
-            <DockPanel>
-                <Button x:Name="ServiceBannerButton" DockPanel.Dock="Right" Content="启动后台保护"
-                        MinWidth="118" Margin="12,0,0,0" Click="OnStartServiceFromBanner" />
-                <TextBlock x:Name="ServiceBannerText" VerticalAlignment="Center" TextWrapping="Wrap"
-                           Foreground="{DynamicResource WarningBrush}"
-                           Text="后台保护未运行，保护可能没有生效。" />
-            </DockPanel>
-        </Border>
+        <StackPanel Grid.Row="1">
+            <Border x:Name="ServiceBanner" Visibility="Collapsed"
+                    Background="{DynamicResource WarningSubtleBrush}"
+                    BorderBrush="{DynamicResource WarningBrush}" BorderThickness="0,0,0,1"
+                    Padding="16,8">
+                <DockPanel>
+                    <Button x:Name="ServiceBannerButton" DockPanel.Dock="Right" Content="启动后台保护"
+                            MinWidth="118" Margin="12,0,0,0" Click="OnStartServiceFromBanner" />
+                    <TextBlock x:Name="ServiceBannerText" VerticalAlignment="Center" TextWrapping="Wrap"
+                               Foreground="{DynamicResource WarningBrush}"
+                               Text="后台保护未运行，保护可能没有生效。" />
+                </DockPanel>
+            </Border>
+
+            <!-- Persistent low-guard banner: shown whenever protection is paused or switched off,
+                 on every page, so "paused" can never be mistaken for "protected". -->
+            <Border x:Name="GuardBanner" Visibility="Collapsed"
+                    Background="{DynamicResource WarningSubtleBrush}"
+                    BorderBrush="{DynamicResource WarningBrush}" BorderThickness="0,0,0,1"
+                    Padding="16,8"
+                    AutomationProperties.LiveSetting="Assertive">
+                <DockPanel>
+                    <Button x:Name="GuardBannerButton" DockPanel.Dock="Right" Content="立即恢复"
+                            MinWidth="96" Margin="12,0,0,0" Click="OnGuardBannerAction" />
+                    <TextBlock x:Name="GuardBannerGlyph" DockPanel.Dock="Left" Text="&#xE769;"
+                               FontFamily="{StaticResource IconFontFamily}" FontSize="14"
+                               Foreground="{DynamicResource WarningBrush}"
+                               VerticalAlignment="Center" Margin="0,0,8,0" />
+                    <TextBlock x:Name="GuardBannerText" VerticalAlignment="Center" TextWrapping="Wrap"
+                               Foreground="{DynamicResource WarningBrush}" FontWeight="SemiBold"
+                               Text="保护已暂停" />
+                </DockPanel>
+            </Border>
+        </StackPanel>
 
         <Grid Grid.Row="2">
             <Grid.ColumnDefinitions>
@@ -323,6 +354,8 @@
                            AutomationProperties.LiveSetting="Polite" />
             </DockPanel>
         </Border>
+
+        <local:CommandPalette x:Name="Palette" Grid.RowSpan="4" Panel.ZIndex="100" />
         </Grid>
     </Border>
 </Window>

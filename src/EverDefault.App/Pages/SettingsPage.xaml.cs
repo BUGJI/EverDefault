@@ -5,6 +5,7 @@ using System.IO;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Threading;
 using EverDefault.Core.Model;
 using EverDefault.Ipc;
 
@@ -25,11 +26,24 @@ namespace EverDefault.App
         private bool _closeBehaviorSync;
         private ServiceHostMode _hostMode;
         private AppSettings _current;
+        private readonly DispatcherTimer _saveTimer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(450)
+        };
+        private int _changeVersion;
+        private bool _saveFailed;
+        private bool _invalidRetention;
 
         public SettingsPage(IAppHost host)
         {
             _host = host;
             InitializeComponent();
+
+            _saveTimer.Tick += async (s, e) =>
+            {
+                _saveTimer.Stop();
+                await SaveAsync();
+            };
 
             ThemeBox.ItemsSource = Display.Options<ThemeMode>(Display.Theme);
             OsBox.ItemsSource = Display.Options<OsFamily>(Display.Os);
@@ -66,7 +80,6 @@ namespace EverDefault.App
             RetentionBox.TextChanged += OnRetentionChanged;
 
             CurrentVersionText.Text = "当前版本 " + UpdateChecker.CurrentVersion();
-            SaveButton.IsEnabled = false;
         }
 
         public void OnActivated()
@@ -74,7 +87,9 @@ namespace EverDefault.App
             _ = RefreshModeSectionAsync(forceCheck: true);
             SyncCloseBehavior();
 
-            if (!_loaded)
+            // Reload when there is nothing pending so changes made elsewhere (for example
+            // re-enabling protection from the home page) are reflected before the next save.
+            if (!_loaded || (!_dirty && !_saving))
                 LoadAsync();
         }
 
@@ -118,20 +133,23 @@ namespace EverDefault.App
             if (!snapshot.ServiceRunning)
             {
                 Hint.Text = "后台服务未运行，暂时无法读取或保存设置。";
-                SaveButton.IsEnabled = false;
                 return;
             }
 
-            Hint.Text = "这些设置保存在后台服务中，修改后点“保存设置”。";
-            SaveButton.IsEnabled = _loaded && _dirty && !_saving;
+            Hint.Text = "修改会立即生效并自动保存。";
 
             if (!_loaded)
                 LoadAsync();
         }
 
+        /// <summary>
+        /// True only when leaving would actually lose work: an invalid value or a failed save.
+        /// A change that is merely waiting for the auto-save debounce keeps saving in the
+        /// background after navigation, so it never triggers the "discard changes?" prompt.
+        /// </summary>
         public bool HasUnsavedChanges
         {
-            get { return _dirty; }
+            get { return _dirty && (_saveFailed || _invalidRetention); }
         }
 
         public void DiscardUnsavedChanges()
@@ -139,6 +157,7 @@ namespace EverDefault.App
             if (!_dirty)
                 return;
 
+            _saveTimer.Stop();
             var saved = _current ?? new AppSettings();
             ApplyToUi(saved);
             StatusText.Text = "已还原为上次保存的设置。";
@@ -225,6 +244,7 @@ namespace EverDefault.App
         {
             int retention;
             var valid = int.TryParse(RetentionBox.Text, out retention) && retention > 0;
+            _invalidRetention = !valid;
             RetentionError.Text = valid ? string.Empty : "日志保留天数必须是大于 0 的整数。";
             RetentionError.Visibility = valid ? Visibility.Collapsed : Visibility.Visible;
             if (valid)
@@ -240,9 +260,26 @@ namespace EverDefault.App
                 return;
 
             _dirty = true;
-            DirtyText.Visibility = Visibility.Visible;
-            if (_serviceRunning)
-                SaveButton.IsEnabled = !_saving;
+            _changeVersion++;
+
+            if (!ValidateRetention())
+            {
+                _saveTimer.Stop();
+                StatusText.Text = "请先修正标红的设置项，修正后会自动保存。";
+                return;
+            }
+
+            if (!_serviceRunning)
+            {
+                _saveTimer.Stop();
+                StatusText.Text = "后台服务未运行，修改暂时无法保存。";
+                return;
+            }
+
+            // Debounce rapid edits (checkbox clicks, typing in the retention box) into one save.
+            StatusText.Text = "正在保存…";
+            _saveTimer.Stop();
+            _saveTimer.Start();
         }
 
         private void UpdateModeText()
@@ -391,6 +428,7 @@ namespace EverDefault.App
                 return;
 
             _loading = true;
+            var versionAtStart = _changeVersion;
             IpcResponse response;
             try
             {
@@ -400,6 +438,9 @@ namespace EverDefault.App
             {
                 _loading = false;
             }
+
+            if (_dirty && _changeVersion != versionAtStart)
+                return; // The user edited a field while the reload was in flight; keep their edits.
 
             if (!response.Success)
             {
@@ -421,7 +462,6 @@ namespace EverDefault.App
             ApplyToUi(settings);
 
             _loaded = true;
-            SaveButton.IsEnabled = false;
             StatusText.Text = "已载入当前设置。";
 
             _host.ApplyUserSettings(settings);
@@ -429,6 +469,7 @@ namespace EverDefault.App
 
         private void ApplyToUi(AppSettings settings)
         {
+            _saveTimer.Stop();
             _suppressDirty = true;
             try
             {
@@ -452,18 +493,13 @@ namespace EverDefault.App
             }
 
             _dirty = false;
-            DirtyText.Visibility = Visibility.Collapsed;
+            _saveFailed = false;
             ValidateRetention();
-            SaveButton.IsEnabled = false;
-        }
-
-        private async void OnSave(object sender, RoutedEventArgs e)
-        {
-            await SaveAsync();
         }
 
         public async Task<bool> SaveNowAsync()
         {
+            _saveTimer.Stop();
             if (!_loaded || !_serviceRunning)
                 return false;
             if (!_dirty)
@@ -480,7 +516,7 @@ namespace EverDefault.App
             if (!ValidateRetention()
                 || !int.TryParse(RetentionBox.Text, out retention) || retention <= 0)
             {
-                StatusText.Text = "请先修正标红的设置项。";
+                StatusText.Text = "请先修正标红的设置项，修正后会自动保存。";
                 RetentionBox.Focus();
                 return false;
             }
@@ -498,8 +534,8 @@ namespace EverDefault.App
             settings.CheckForUpdates = CheckUpdatesBox.IsChecked == true;
             settings.UpdateCheckInterval = (UpdateInterval)UpdateIntervalBox.SelectedValue;
 
+            var version = _changeVersion;
             _saving = true;
-            SaveButton.IsEnabled = false;
             StatusText.Text = "正在保存…";
             IpcResponse response;
             try
@@ -513,24 +549,34 @@ namespace EverDefault.App
 
             if (!response.Success)
             {
-                StatusText.Text = "服务未运行，设置未保存：" + response.Error;
-                SaveButton.IsEnabled = _serviceRunning && _dirty;
+                _saveFailed = true;
+                StatusText.Text = "保存失败：" + response.Error + "（修改尚未保存，下次改动时会重试）";
                 return false;
             }
 
-            StatusText.Text = "已保存设置。";
+            _saveFailed = false;
             _current = settings;
-            _dirty = false;
-            DirtyText.Visibility = Visibility.Collapsed;
-            SaveButton.IsEnabled = false;
             _host.ApplyUserSettings(settings);
             _host.Refresh();
+
+            if (_changeVersion == version)
+            {
+                _dirty = false;
+                StatusText.Text = "设置已自动保存。";
+            }
+            else
+            {
+                // A newer change arrived while the request was in flight; queue one more save.
+                _saveTimer.Stop();
+                _saveTimer.Start();
+            }
+
             return true;
         }
 
         private async void OnRunWizard(object sender, RoutedEventArgs e)
         {
-            if (_dirty && !await SaveAsync())
+            if (_dirty && !await SaveNowAsync())
                 return;
 
             _host.ShowOnboarding();

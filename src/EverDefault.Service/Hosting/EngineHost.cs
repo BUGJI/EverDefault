@@ -462,6 +462,13 @@ namespace EverDefault.Service.Hosting
 
         public void SaveSettings(AppSettings settings)
         {
+            if (settings == null)
+                return;
+
+            // Pausing is runtime state owned by PauseAll/ResumeAll. A settings save from the UI
+            // may carry a stale PauseUntilUtc, so never let it clear an active pause.
+            var existing = _settings.Load();
+            settings.PauseUntilUtc = existing.PauseUntilUtc;
             _settings.Save(settings);
             MaintainLog(settings);
             Reload();

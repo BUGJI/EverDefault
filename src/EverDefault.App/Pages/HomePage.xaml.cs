@@ -19,6 +19,9 @@ namespace EverDefault.App
         private List<RuleRow> _lastRules;
         private List<ActivityItem> _lastLogs;
         private bool _runBusy;
+        private bool _browserCovered;
+        private bool _docsCovered;
+        private bool _nsCovered;
 
         public HomePage(IAppHost host)
         {
@@ -59,7 +62,9 @@ namespace EverDefault.App
                 FailedText.Text = "0";
                 RecentEmpty.Visibility = Visibility.Visible;
                 RecentList.ItemsSource = null;
+                LastEventText.Visibility = Visibility.Collapsed;
                 ConflictCard.Visibility = Visibility.Collapsed;
+                FailedCard.Visibility = Visibility.Collapsed;
                 BrowserStateText.Text = "后台保护未运行";
                 DocsStateText.Text = "后台保护未运行";
                 NameSpaceStateText.Text = "后台保护未运行";
@@ -68,6 +73,11 @@ namespace EverDefault.App
                 NameSpaceButton.IsEnabled = false;
                 BrowserDoneBadge.Visibility = Visibility.Collapsed;
                 DocsDoneBadge.Visibility = Visibility.Collapsed;
+                _browserCovered = false;
+                _docsCovered = false;
+                _nsCovered = false;
+                UpdateRecommendLayout();
+                HeroCard.BorderBrush = TryFindResource("CardBorderBrush") as Brush;
                 return;
             }
 
@@ -76,6 +86,9 @@ namespace EverDefault.App
             var paused = status.PauseUntilUtc.HasValue && status.PauseUntilUtc.Value > now;
             var monitoring = status.MonitoringEnabled;
             var ruleCount = snapshot.Rules == null ? 0 : snapshot.Rules.Count;
+            var conflicts = snapshot.Conflicts ?? new List<string>();
+            var failedCount = status.FailedCount;
+            var hasAttention = monitoring && !paused && (conflicts.Count > 0 || failedCount > 0);
 
             if (!monitoring)
             {
@@ -90,6 +103,14 @@ namespace EverDefault.App
                                     + " 自动恢复。";
                 SetTone("WarningSubtleBrush", "WarningBrush", "\uE769");
             }
+            else if (hasAttention)
+            {
+                StatusTitle.Text = "正在保护，但有情况需要处理";
+                StatusDetail.Text = ruleCount == 0
+                    ? "还没有保护项，先从下面的推荐开始。"
+                    : "共 " + ruleCount + " 条保护规则 · 请看下方需要处理的项目。";
+                SetTone("WarningSubtleBrush", "WarningBrush", "\uE7BA");
+            }
             else
             {
                 StatusTitle.Text = "正在保护你的设置";
@@ -98,6 +119,9 @@ namespace EverDefault.App
                     : "共 " + ruleCount + " 条保护规则 · 有程序改动时会自动改回。";
                 SetTone("SuccessSubtleBrush", "SuccessBrush", "\uE73E");
             }
+
+            // Switching to the attention state also tints the hero border.
+            HeroCard.BorderBrush = TryFindResource(hasAttention ? "WarningBrush" : "CardBorderBrush") as Brush;
 
             PauseButton.IsEnabled = true;
             PauseMenuButton.IsEnabled = true;
@@ -113,9 +137,11 @@ namespace EverDefault.App
             BlockedText.Text = status.BlockedCount.ToString();
             FailedText.Text = status.FailedCount.ToString();
 
-            var conflicts = snapshot.Conflicts ?? new List<string>();
             ConflictCard.Visibility = conflicts.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             ConflictText.Text = "有 " + conflicts.Count + " 组保护设置互相冲突，这些规则暂时不会生效。";
+
+            FailedCard.Visibility = failedCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+            FailedAlertText.Text = "本次运行以来有 " + failedCount + " 次拦截没有成功，部分修改可能还没有被改回。";
 
             if (snapshot.Rules != null && !ReferenceEquals(snapshot.Rules, _lastRules))
             {
@@ -134,6 +160,15 @@ namespace EverDefault.App
                 var recent = (snapshot.Logs ?? new List<ActivityItem>()).Take(4).ToList();
                 RecentList.ItemsSource = recent;
                 RecentEmpty.Visibility = recent.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+                if (recent.Count > 0)
+                {
+                    LastEventText.Text = "最近动态：" + recent[0].TimeText + " · " + recent[0].Title;
+                    LastEventText.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    LastEventText.Visibility = Visibility.Collapsed;
+                }
             }
         }
 
@@ -202,9 +237,15 @@ namespace EverDefault.App
             _host.Refresh();
         }
 
-        private async void OnRunNow(object sender, RoutedEventArgs e)
+        private void OnRunNow(object sender, RoutedEventArgs e)
         {
-            if (_snapshot == null || !_snapshot.ServiceRunning)
+            var ignored = RunNowAsync();
+        }
+
+        /// <summary>Runs every enabled protection once; shared by the home button and the command palette.</summary>
+        public async System.Threading.Tasks.Task RunNowAsync()
+        {
+            if (_snapshot == null || !_snapshot.ServiceRunning || _runBusy)
                 return;
 
             var rules = _snapshot.Rules == null
@@ -358,6 +399,9 @@ namespace EverDefault.App
                 rules, new[] { "http", "https", "mailto" }, true);
             var docsCovered = AreTargetsCovered(
                 rules, new[] { ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx" }, false);
+            _browserCovered = browserCovered;
+            _docsCovered = docsCovered;
+            _nsCovered = rules.Any(r => r.Module == RuleModule.NameSpace);
 
             BrowserStateText.Text = DescribeAssociation(rules, "http", AssociationKind.UrlProtocol,
                 browserCovered);
@@ -369,9 +413,18 @@ namespace EverDefault.App
             if (NameSpaceButton != null)
                 NameSpaceButton.IsEnabled = true;
 
-            NameSpaceStateText.Text = rules.Any(r => r.Module == RuleModule.NameSpace)
+            NameSpaceStateText.Text = _nsCovered
                 ? "已添加此电脑保护"
                 : "尚未添加";
+            UpdateRecommendLayout();
+        }
+
+        /// <summary>Once all three recommendation groups are covered, collapse them into one slim row.</summary>
+        private void UpdateRecommendLayout()
+        {
+            var allDone = _browserCovered && _docsCovered && _nsCovered;
+            RecommendSection.Visibility = allDone ? Visibility.Collapsed : Visibility.Visible;
+            RecommendDoneCard.Visibility = allDone ? Visibility.Visible : Visibility.Collapsed;
         }
 
         private static void SetRecommendationState(
@@ -424,6 +477,16 @@ namespace EverDefault.App
         private void OnOpenActivity(object sender, RoutedEventArgs e)
         {
             _host.ShowActivity("all");
+        }
+
+        private void OnOpenFailed(object sender, RoutedEventArgs e)
+        {
+            _host.ShowActivity("failed");
+        }
+
+        private void OnOpenProtection(object sender, RoutedEventArgs e)
+        {
+            _host.Navigate("protection");
         }
 
         private void OnStatClick(object sender, RoutedEventArgs e)

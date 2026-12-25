@@ -18,6 +18,8 @@ namespace EverDefault.App
 
         private static bool _listening;
         private static bool _applying;
+        private static bool? _appliedDark;
+        private static int _appliedAccentKey = int.MinValue;
 
         /// <summary>Raised after the effective light/dark theme has been applied.</summary>
         public static event Action<bool> ThemeChanged;
@@ -66,6 +68,13 @@ namespace EverDefault.App
             if (_applying)
                 return;
 
+            // Auto-save re-applies the same settings often; skip the dictionary swap when
+            // neither the effective theme nor the system accent changed, to avoid flicker.
+            var accent = TryGetSystemAccent();
+            var accentKey = accent.HasValue ? accent.Value.GetHashCode() : -1;
+            if (_appliedDark.HasValue && _appliedDark.Value == dark && _appliedAccentKey == accentKey)
+                return;
+
             _applying = true;
             try
             {
@@ -85,8 +94,10 @@ namespace EverDefault.App
                     UriKind.Absolute);
 
                 var theme = new ResourceDictionary { Source = uri };
-                ApplySystemAccent(theme, dark);
+                ApplySystemAccent(theme, dark, accent);
                 merged.Insert(0, theme);
+                _appliedDark = dark;
+                _appliedAccentKey = accentKey;
             }
             finally
             {
@@ -146,9 +157,8 @@ namespace EverDefault.App
         }
 
         /// <summary>Derives the accent and its states from the current Windows accent colour.</summary>
-        private static void ApplySystemAccent(ResourceDictionary theme, bool dark)
+        private static void ApplySystemAccent(ResourceDictionary theme, bool dark, Color? accent)
         {
-            var accent = TryGetSystemAccent();
             if (!accent.HasValue)
                 return;
 

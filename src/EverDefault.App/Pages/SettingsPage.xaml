@@ -11,7 +11,7 @@
             <StackPanel>
                 <TextBlock Text="设置" Style="{StaticResource PageTitle}" />
                 <TextBlock x:Name="Hint" Style="{StaticResource PageHint}"
-                           Text="这些设置保存在后台保护中，修改后点“保存设置”。" />
+                           Text="修改会立即生效并自动保存。" />
 
                 <Border Style="{StaticResource CardPanel}" Margin="0,14,0,0">
                     <StackPanel>
@@ -41,7 +41,7 @@
                         </DockPanel>
                         <TextBlock Style="{StaticResource HintText}" FontSize="{StaticResource FontSizeCaption}"
                                    Margin="0,4,0,0"
-                                   Text="关闭主窗口时的行为会立即生效，无需保存。隐藏到托盘后仍会在后台继续保护。" />
+                                   Text="关闭主窗口时的行为会立即生效。隐藏到托盘后仍会在后台继续保护。" />
 
                         <Button x:Name="RunWizardButton" Content="重新运行首次设置向导…"
                                 Style="{StaticResource SubtleButton}" HorizontalAlignment="Left"
@@ -95,7 +95,7 @@
                                           Content="显示原始规则页（默认应用 / 此电脑 / 自定义注册表）"
                                           Margin="0,2,0,8" />
                                 <TextBlock Style="{StaticResource HintText}" Margin="0,0,0,4"
-                                           Text="保存设置后，左侧会出现原始规则页，适合需要精确控制注册表的用户。" />
+                                           Text="打开后会立即生效，左侧会出现原始规则页，适合需要精确控制注册表的用户。" />
 
                                 <TextBlock Text="运行模式" Style="{StaticResource SectionHeader}" Margin="0,14,0,0" />
                                 <TextBlock x:Name="ModeStatusText" Style="{StaticResource HintText}" Margin="0,4,0,0" />
@@ -150,18 +150,12 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
-                    <TextBlock x:Name="DirtyText" Text="有未保存的修改"
-                               Foreground="{DynamicResource WarningBrush}" Visibility="Collapsed" />
-                    <TextBlock x:Name="StatusText" Style="{StaticResource HintText}" Margin="0,2,0,0" />
-                </StackPanel>
-                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button x:Name="SaveButton" Content="保存设置" Style="{StaticResource PrimaryButton}"
-                            MinWidth="104" Margin="0,0,8,0" Click="OnSave"
-                            ToolTip="保存设置 (Ctrl+S)" />
-                    <Button Content="重新载入" Style="{StaticResource SubtleButton}" MinWidth="92"
-                            Click="OnReload" ToolTip="放弃未保存的修改并重新读取设置" />
-                </StackPanel>
+                <TextBlock x:Name="StatusText" Grid.Column="0" Style="{StaticResource HintText}"
+                           VerticalAlignment="Center" Margin="0,0,12,0"
+                           AutomationProperties.LiveSetting="Polite" />
+                <Button Grid.Column="1" Content="重新载入" Style="{StaticResource SubtleButton}" MinWidth="92"
+                        VerticalAlignment="Center" Click="OnReload"
+                        ToolTip="放弃尚未保存的修改，重新读取后台保存的设置" />
             </Grid>
         </Border>
     </Grid>

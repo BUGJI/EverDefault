@@ -21,6 +21,7 @@ namespace EverDefault.App
     {
         private readonly PipeClient _client = new PipeClient();
         private readonly DispatcherTimer _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        private readonly DispatcherTimer _pauseTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         private readonly Dictionary<string, UIElement> _pages = new Dictionary<string, UIElement>();
         private readonly SettingsPage _settingsPage;
         private readonly ActivityPage _activityPage;
@@ -43,6 +44,8 @@ namespace EverDefault.App
         private string _currentPageKey = "home";
         private RefreshSnapshot _lastSnapshot;
         private AppSettings _lastSettings;
+        private string _guardState = "none";
+        private DateTime? _pauseUntilUtc;
 
         public MainWindow()
         {
@@ -82,6 +85,7 @@ namespace EverDefault.App
 
             _timer.Tick += (sender, args) => Refresh();
             _timer.Start();
+            _pauseTimer.Tick += (sender, args) => UpdatePauseBannerText();
 
             IsVisibleChanged += (sender, args) =>
             {
@@ -411,6 +415,8 @@ namespace EverDefault.App
             if (stateHandler != null)
                 stateHandler(StatusText.Text, trayState);
 
+            UpdateGuardBanner(snapshot);
+
             if (IsVisible && WindowState != WindowState.Minimized)
                 ApplyToCurrentPage(snapshot);
 
@@ -674,8 +680,215 @@ namespace EverDefault.App
             ServiceConnector.TryStart(this);
         }
 
+        /// <summary>
+        /// Keeps the amber "low guard" banner in sync with the engine state. It is shown on
+        /// every page whenever protection is paused or switched off.
+        /// </summary>
+        private void UpdateGuardBanner(RefreshSnapshot snapshot)
+        {
+            var state = "none";
+            DateTime? pausedUntil = null;
+            if (snapshot != null && snapshot.ServiceRunning && snapshot.Status != null)
+            {
+                if (!snapshot.Status.MonitoringEnabled)
+                {
+                    state = "disabled";
+                }
+                else if (snapshot.Status.PauseUntilUtc.HasValue
+                         && snapshot.Status.PauseUntilUtc.Value > DateTime.UtcNow)
+                {
+                    state = "paused";
+                    pausedUntil = snapshot.Status.PauseUntilUtc.Value;
+                }
+            }
+
+            _guardState = state;
+            _pauseUntilUtc = pausedUntil;
+
+            if (state == "none")
+            {
+                GuardBanner.Visibility = Visibility.Collapsed;
+                _pauseTimer.Stop();
+                return;
+            }
+
+            if (state == "disabled")
+            {
+                GuardBannerGlyph.Text = "\uE7BA";
+                GuardBannerText.Text = "保护已关闭：当前不会拦截对默认程序的修改。";
+                GuardBannerButton.Content = "去开启保护";
+                _pauseTimer.Stop();
+            }
+            else
+            {
+                GuardBannerGlyph.Text = "\uE769";
+                GuardBannerButton.Content = "立即恢复";
+                UpdatePauseBannerText();
+                if (!_pauseTimer.IsEnabled)
+                    _pauseTimer.Start();
+            }
+
+            GuardBanner.Visibility = Visibility.Visible;
+        }
+
+        private void UpdatePauseBannerText()
+        {
+            if (_guardState != "paused" || !_pauseUntilUtc.HasValue)
+                return;
+
+            var remaining = _pauseUntilUtc.Value - DateTime.UtcNow;
+            if (remaining <= TimeSpan.Zero)
+            {
+                GuardBannerText.Text = "暂停已到期，正在恢复保护…";
+                _pauseTimer.Stop();
+                Refresh();
+                return;
+            }
+
+            GuardBannerText.Text = "保护已暂停：暂停期间默认程序被修改不会自动改回，还剩 "
+                                   + FormatRemaining(remaining) + " 自动恢复。";
+        }
+
+        private static string FormatRemaining(TimeSpan remaining)
+        {
+            var total = (int)Math.Ceiling(Math.Max(0, remaining.TotalSeconds));
+            var hours = total / 3600;
+            var minutes = (total % 3600) / 60;
+            var seconds = total % 60;
+            return hours > 0
+                ? string.Format("{0}:{1:00}:{2:00}", hours, minutes, seconds)
+                : string.Format("{0}:{1:00}", minutes, seconds);
+        }
+
+        private async void OnGuardBannerAction(object sender, RoutedEventArgs e)
+        {
+            if (_guardState == "disabled")
+            {
+                Navigate("settings");
+                ShowInfo("在“设置 → 常规”中打开“启用保护”，修改后会立即保存并生效。");
+                return;
+            }
+
+            if (_guardState != "paused")
+                return;
+
+            var response = await ProtectionCommands.PauseForAsync(this, 0, true);
+            if (!response.Success)
+                ShowWarning("操作失败：" + response.Error);
+
+            Refresh();
+        }
+
+        private void OnOpenPalette(object sender, RoutedEventArgs e)
+        {
+            TogglePalette();
+        }
+
+        private void TogglePalette()
+        {
+            if (Palette.IsOpen)
+            {
+                Palette.Close();
+                return;
+            }
+
+            if (IsVisible)
+                Palette.Open(BuildPaletteCommands());
+        }
+
+        private List<PaletteCommand> BuildPaletteCommands()
+        {
+            var list = new List<PaletteCommand>();
+
+            if (_lastSnapshot != null && _lastSnapshot.ServiceRunning && _lastSnapshot.Status != null)
+            {
+                var status = _lastSnapshot.Status;
+                var paused = status.PauseUntilUtc.HasValue && status.PauseUntilUtc.Value > DateTime.UtcNow;
+                if (!status.MonitoringEnabled)
+                {
+                    list.Add(Command("\uE768", "开启保护", "恢复拦截对默认程序的修改", () => TogglePause()));
+                }
+                else if (paused)
+                {
+                    list.Add(Command("\uE768", "立即恢复保护", "结束暂停，重新开始拦截", () => PauseFor(0)));
+                }
+                else
+                {
+                    list.Add(Command("\uE769", "暂停保护 1 小时", "暂停期间不会改回任何修改", () => PauseFor(60)));
+                    list.Add(Command("\uE769", "暂停保护 15 分钟", "适合临时切换默认程序", () => PauseFor(15)));
+                }
+
+                list.Add(Command("\uE72C", "立即检查并修复", "按当前规则检查一次并改回不一致的设置",
+                    () => { var ignored = _homePage.RunNowAsync(); }));
+            }
+
+            list.Add(Command("\uE72C", "刷新状态", "重新读取后台保护状态 (F5)", Refresh));
+            list.Add(Command("\uE74E", "导出备份", "把全部保护保存为 JSON 备份文件", ExportBackup));
+            list.Add(Command("\uE8E5", "导入备份", "从 JSON 备份追加导入保护", ImportBackup));
+            list.Add(Command("\uE7BA", "查看需要处理的活动", "跳到活动页并只看失败记录", () => ShowActivity("failed")));
+            list.Add(Command("\uE713", "重新运行首次设置向导", "再次挑选要保护的默认程序", ShowOnboarding));
+
+            list.Add(Command("\uE80F", "主页", "页面", () => Navigate("home")));
+            list.Add(Command("\uE72E", "我的保护", "页面", () => Navigate("protection")));
+            list.Add(Command("\uE81C", "活动", "页面", () => Navigate("activity")));
+            list.Add(Command("\uE713", "设置", "页面", () => Navigate("settings")));
+            list.Add(Command("\uE946", "关于", "页面", () => Navigate("about")));
+
+            if (_lastSettings != null && _lastSettings.AdvancedMode)
+            {
+                list.Add(Command("\uE8B7", "规则：默认应用", "高级规则", () => Navigate("rule:DefaultApp")));
+                list.Add(Command("\uE8F4", "规则：此电脑", "高级规则", () => Navigate("rule:NameSpace")));
+                list.Add(Command("\uE713", "规则：自定义注册表", "高级规则", () => Navigate("rule:CustomRegistry")));
+            }
+
+            if (_lastSnapshot != null && _lastSnapshot.Rules != null)
+            {
+                foreach (var row in _lastSnapshot.Rules)
+                {
+                    var rule = row == null ? null : row.Rule;
+                    if (rule == null)
+                        continue;
+
+                    var id = rule.Id;
+                    var glyph = rule.Module == RuleModule.DefaultApp ? "\uE8B7"
+                        : rule.Module == RuleModule.NameSpace ? "\uE8F4" : "\uE713";
+                    list.Add(Command(
+                        glyph,
+                        string.IsNullOrWhiteSpace(rule.Name) ? "(未命名规则)" : rule.Name,
+                        "保护规则 · " + row.Module + (rule.Enabled ? string.Empty : " · 已停用"),
+                        () => OpenRuleById(id)));
+                }
+            }
+
+            return list;
+        }
+
+        private static PaletteCommand Command(string glyph, string title, string subtitle, Action invoke)
+        {
+            return new PaletteCommand { Glyph = glyph, Title = title, Subtitle = subtitle, Invoke = invoke };
+        }
+
         private void OnPreviewKeyDown(object sender, KeyEventArgs e)
         {
+            if (e.Key == Key.K && Keyboard.Modifiers == ModifierKeys.Control)
+            {
+                TogglePalette();
+                e.Handled = true;
+                return;
+            }
+
+            if (Palette.IsOpen)
+            {
+                if (e.Key == Key.Escape)
+                {
+                    Palette.Close();
+                    e.Handled = true;
+                }
+
+                // Other keys belong to the palette's own search box.
+                return;
+            }
+
             if (e.Key == Key.F5)
             {
                 Refresh();

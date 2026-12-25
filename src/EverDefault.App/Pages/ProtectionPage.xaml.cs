@@ -17,12 +17,13 @@ namespace EverDefault.App
         private List<ProtectionItem> _allItems = new List<ProtectionItem>();
         private List<RuleRow> _lastRules;
         private bool _serviceRunning;
+        private string _filterTag = "all";
 
         public ProtectionPage(IAppHost host)
         {
             _host = host;
             InitializeComponent();
-            FilterBox.SelectedIndex = 0;
+            FilterAll.IsChecked = true;
         }
 
         public void ApplySnapshot(RefreshSnapshot snapshot)
@@ -49,12 +50,16 @@ namespace EverDefault.App
             }
 
             ProtectCurrentButton.IsEnabled = _serviceRunning;
-            AddAppButton.IsEnabled = _serviceRunning;
-            AddFileTypeButton.IsEnabled = _serviceRunning;
-            AddNameSpaceButton.IsEnabled = _serviceRunning;
+            AddMenuButton.IsEnabled = _serviceRunning;
+            AddAppMenuItem.IsEnabled = _serviceRunning;
+            AddFileTypeMenuItem.IsEnabled = _serviceRunning;
+            AddNameSpaceMenuItem.IsEnabled = _serviceRunning;
             ProtectionList.IsEnabled = _serviceRunning;
             SearchBox.IsEnabled = _serviceRunning;
-            FilterBox.IsEnabled = _serviceRunning;
+            FilterAll.IsEnabled = _serviceRunning;
+            FilterActive.IsEnabled = _serviceRunning;
+            FilterPaused.IsEnabled = _serviceRunning;
+            FilterDisabled.IsEnabled = _serviceRunning;
             UpdateActionButtons();
         }
 
@@ -86,16 +91,37 @@ namespace EverDefault.App
             SearchBox.SelectAll();
         }
 
-        private void OnFilterChanged(object sender, SelectionChangedEventArgs e)
+        private void OnFilterClick(object sender, RoutedEventArgs e)
         {
+            var chip = sender as FrameworkElement;
+            _filterTag = chip == null ? "all" : (chip.Tag as string ?? "all");
             ApplyFilter();
+        }
+
+        private void OnAddMenu(object sender, RoutedEventArgs e)
+        {
+            var button = sender as FrameworkElement;
+            if (button == null || button.ContextMenu == null || !button.IsEnabled)
+                return;
+
+            button.ContextMenu.PlacementTarget = button;
+            button.ContextMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+            button.ContextMenu.IsOpen = true;
         }
 
         private void ApplyFilter()
         {
             var query = (SearchBox.Text ?? string.Empty).Trim();
-            var item = FilterBox.SelectedItem as ComboBoxItem;
-            var tag = item == null ? "all" : (item.Tag as string ?? "all");
+            var tag = _filterTag ?? "all";
+
+            // Keep the chip counts in sync with the live list, independent of the current filter.
+            var activeCount = _allItems.Count(i => i.Enabled && !i.Paused);
+            var pausedCount = _allItems.Count(i => i.Enabled && i.Paused);
+            var disabledCount = _allItems.Count(i => !i.Enabled);
+            FilterAll.Content = "全部 " + _allItems.Count;
+            FilterActive.Content = "保护中 " + activeCount;
+            FilterPaused.Content = "已暂停 " + pausedCount;
+            FilterDisabled.Content = "已停用 " + disabledCount;
 
             var filtered = _allItems.Where(x => Matches(x, query, tag)).ToList();
             ProtectionList.ItemsSource = filtered;

@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/EverDefault.App/EverDefault.App.csproj" />
+    <ProjectReference Include="../../src/EverDefault.Core/EverDefault.Core.csproj" />
+    <ProjectReference Include="../../src/EverDefault.Ipc/EverDefault.Ipc.csproj" />
+    <Reference Include="PresentationFramework" />
+    <Reference Include="PresentationCore" />
+    <Reference Include="WindowsBase" />
+    <Reference Include="System.Xaml" />
+  </ItemGroup>
+</Project>

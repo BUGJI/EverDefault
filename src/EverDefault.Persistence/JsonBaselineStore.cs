@@ -14,7 +14,7 @@ namespace EverDefault.Persistence
         private readonly string _path;
         private List<BaselineRecord> _cache;
         private int _batchDepth;
-        private List<BaselineRecord> _pending;
+        private PendingBatch _pending;
         private ILookup<Guid, BaselineRecord> _index;
 
         public JsonBaselineStore(string path)
@@ -31,9 +31,15 @@ namespace EverDefault.Persistence
         {
             lock (_sync)
             {
-                if (_index == null)
-                    _index = Load().ToLookup(b => b.RuleId);
-                return _index[ruleId].Select(b => Copy(b, ruleId)).ToList();
+                var rows = _pending?.Read(ruleId);
+                if (rows == null)
+                {
+                    // The lookup describes committed rows only. Pending edits to other
+                    // rules cannot invalidate it, even when a batch is cancelled.
+                    if (_index == null) _index = Load().ToLookup(b => b.RuleId);
+                    rows = _index[ruleId];
+                }
+                return rows.Select(b => Copy(b, ruleId)).ToList();
             }
         }
 
@@ -44,10 +50,15 @@ namespace EverDefault.Persistence
             var incoming = records.Select(b => Copy(b, ruleId)).ToList();
             lock (_sync)
             {
-                var list = _pending ?? new List<BaselineRecord>(Load());
+                if (_batchDepth > 0)
+                {
+                    Changes.Set(ruleId, incoming);
+                    return;
+                }
+                var list = new List<BaselineRecord>(Load());
                 list.RemoveAll(b => b.RuleId == ruleId);
                 list.AddRange(incoming);
-                Persist(list);
+                Save(list);
             }
         }
 
@@ -78,9 +89,14 @@ namespace EverDefault.Persistence
 
             lock (_sync)
             {
-                var list = _pending ?? new List<BaselineRecord>(Load());
+                if (_batchDepth > 0)
+                {
+                    foreach (var id in wanted) Changes.Set(id, null);
+                    return;
+                }
+                var list = new List<BaselineRecord>(Load());
                 if (list.RemoveAll(b => wanted.Contains(b.RuleId)) > 0)
-                    Persist(list);
+                    Save(list);
             }
         }
 
@@ -93,8 +109,13 @@ namespace EverDefault.Persistence
                 try
                 {
                     edit();
-                    commit(_path, _pending);
-                    if (_pending != null) _cache = _pending;
+                    var next = _pending?.Merge(_cache);
+                    commit(_path, next);
+                    if (next != null)
+                    {
+                        _cache = next;
+                        _index = null;
+                    }
                 }
                 finally { CancelBatch(); }
             }
@@ -116,7 +137,6 @@ namespace EverDefault.Persistence
             {
                 _batchDepth = 0;
                 _pending = null;
-                _index = null;
             }
         }
 
@@ -129,24 +149,50 @@ namespace EverDefault.Persistence
 
                 if (_batchDepth == 0 && _pending != null)
                 {
-                    var next = _pending;
+                    var batch = _pending;
                     _pending = null;
-                    _index = null;
-                    Save(next);
+                    var next = batch.Merge(_cache);
+                    if (next != null) Save(next);
                 }
             }
         }
 
-        private void Persist(List<BaselineRecord> list)
+        private PendingBatch Changes => _pending ?? (_pending = new PendingBatch());
+
+        // Replacing a rule used to remove its old rows from a flat list and append
+        // the new rows. Keep that exact order without scanning the list for every edit.
+        private sealed class PendingBatch
         {
-            if (_batchDepth > 0)
+            private readonly Dictionary<Guid, int> _positions = new Dictionary<Guid, int>();
+            private readonly List<List<BaselineRecord>> _replacements = new List<List<BaselineRecord>>();
+
+            internal void Set(Guid id, List<BaselineRecord> rows)
             {
-                _pending = list;
-                _index = null;
-                return;
+                if (_positions.TryGetValue(id, out var old) && old >= 0)
+                    _replacements[old] = null; // release the superseded rows
+                _positions[id] = rows == null ? -1 : _replacements.Count;
+                if (rows != null) _replacements.Add(rows);
             }
 
-            Save(list);
+            internal IEnumerable<BaselineRecord> Read(Guid id)
+            {
+                if (!_positions.TryGetValue(id, out var position)) return null;
+                if (position < 0) return Array.Empty<BaselineRecord>(); // deleted
+                return _replacements[position];
+            }
+
+            internal List<BaselineRecord> Merge(List<BaselineRecord> original)
+            {
+                var next = new List<BaselineRecord>(original.Count);
+                foreach (var row in original)
+                    if (!_positions.ContainsKey(row.RuleId)) next.Add(row);
+                // Deleting missing IDs alone must not write a new file. An explicit
+                // empty replacement still counts as a write, as in the non-batch path.
+                if (_replacements.Count == 0 && next.Count == original.Count) return null;
+                foreach (var rows in _replacements)
+                    if (rows != null) next.AddRange(rows);
+                return next;
+            }
         }
 
         private List<BaselineRecord> Load()
@@ -159,7 +205,7 @@ namespace EverDefault.Persistence
                     throw new InvalidDataException("Invalid null baseline.");
                 _cache = rows;
             }
-            return _pending ?? _cache;
+            return _cache;
         }
 
         private void Save(List<BaselineRecord> list)

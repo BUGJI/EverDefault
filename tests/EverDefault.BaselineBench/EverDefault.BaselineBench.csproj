@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <BaselineSourceRoot Condition="'$(BaselineSourceRoot)' == ''">$(MSBuildThisFileDirectory)..\..</BaselineSourceRoot>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(BaselineSourceRoot)\src\EverDefault.Core\EverDefault.Core.csproj" />
+    <ProjectReference Include="$(BaselineSourceRoot)\src\EverDefault.Persistence\EverDefault.Persistence.csproj" />
+  </ItemGroup>
+</Project>

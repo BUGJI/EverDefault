@@ -311,13 +311,23 @@ namespace EverDefault.App
 
         public static void ApplyStatus(ProtectionItem item)
         {
+            ApplyStatus(item, DateTime.UtcNow);
+        }
+
+        internal static void ApplyStatus(ProtectionItem item, DateTime now)
+        {
             if (item == null)
                 return;
 
-            var now = DateTime.UtcNow;
-            item.Enabled = item.Rules.Any(r => r.Enabled);
-            var paused = item.Rules.Any(r => r.PausedUntilUtc.HasValue && r.PausedUntilUtc.Value > now);
-            item.Paused = item.Enabled && paused;
+            bool enabled = false;
+            var latest = DateTime.MinValue;
+            foreach (var rule in item.Rules)
+            {
+                enabled |= rule.Enabled;
+                if (rule.PausedUntilUtc > latest) latest = rule.PausedUntilUtc.Value;
+            }
+            item.Enabled = enabled;
+            item.Paused = enabled && latest > now;
 
             if (!item.Enabled)
             {
@@ -326,13 +336,9 @@ namespace EverDefault.App
             }
             else if (item.Paused)
             {
-                var until = item.Rules
-                    .Where(r => r.PausedUntilUtc.HasValue && r.PausedUntilUtc.Value > now)
-                    .Select(r => r.PausedUntilUtc.Value)
-                    .Max()
-                    .ToLocalTime();
-                item.StatusText = "已暂停，将在 " + until.ToString("HH:mm") + " 恢复";
-                item.StatusShort = "已暂停至 " + until.ToString("HH:mm");
+                var until = latest.ToLocalTime().ToString("HH:mm");
+                item.StatusText = "已暂停，将在 " + until + " 恢复";
+                item.StatusShort = "已暂停至 " + until;
             }
             else
             {

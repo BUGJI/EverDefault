@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
+using EverDefault.Core.Model;
 using EverDefault.Ipc;
 
 namespace EverDefault.App.Services
@@ -55,19 +57,28 @@ namespace EverDefault.App.Services
             finally { _busy = false; }
         }
 
-        private async Task ExportAsync()
+        // Keep the potentially large IPC string out of the closure that waits for
+        // the file picker, writes the document and validates it.
+        private async Task<List<RuleBase>> ReadExportRulesAsync()
         {
             var response = await _host.SendAsync(IpcProtocol.CommandGetRules);
-            if (!response.Success)
+            if (response?.Success != true)
             {
-                _host.ShowInfo("未能读取规则。\n" + response.Error);
-                return;
+                _host.ShowInfo("未能读取规则。\n" + response?.Error);
+                return null;
             }
 
             var result = await Task.Run(() => RuleCodec.DeserializeObject<RuleListResult>(response.Payload));
             if (result == null || result.Rules == null)
                 throw new InvalidDataException("后台没有返回完整的规则列表。");
-            if (result.Rules.Count == 0)
+            return result.Rules;
+        }
+
+        private async Task ExportAsync()
+        {
+            var rules = await ReadExportRulesAsync();
+            if (rules == null) return;
+            if (rules.Count == 0)
             {
                 _host.ShowInfo("当前没有保护项可导出。");
                 return;
@@ -100,8 +111,8 @@ namespace EverDefault.App.Services
             if (overwrite && !_host.Confirm("文件已存在，是否用本次备份替换它？\n\n" + path, "替换文件", true))
                 return;
 
-            await Task.Run(() => RuleBackupFile.Write(path, result.Rules, overwrite));
-            _host.ShowInfo("已导出 " + result.Rules.Count + " 条保护。\n" + path +
+            await Task.Run(() => RuleBackupFile.Write(path, rules, overwrite));
+            _host.ShowInfo("已导出 " + rules.Count + " 条保护。\n" + path +
                 "\n\n文件含明文规则，未包含系统设置、日志、暂停时间或还原基线。");
         }
 
@@ -128,17 +139,28 @@ namespace EverDefault.App.Services
                 return;
 
             var path = dialog.FileName;
-            var rules = await Task.Run(() => RuleBackupFile.Read(path));
+            var preview = await Task.Run(() =>
+            {
+                var rows = RuleBackupFile.Read(path);
+                int enabled = 0, deletes = 0;
+                foreach (var rule in rows)
+                {
+                    if (rule.Enabled) enabled++;
+                    if (RuleApply.IsDestructive(rule)) deletes++;
+                }
+                return new { Rules = rows, Enabled = enabled, Destructive = deletes };
+            });
+            var rules = preview.Rules;
             if (rules.Count == 0)
             {
                 _host.ShowInfo("文件中没有可导入的保护。");
                 return;
             }
 
-            var destructive = rules.Count(RuleApply.IsDestructive);
+            var destructive = preview.Destructive;
             var names = string.Join("\n", rules.Take(6).Select(r => "• " +
                 PreviewName(string.IsNullOrWhiteSpace(r.Name) ? Display.Module(r.Module) : r.Name)));
-            var prompt = "将新增 " + rules.Count + " 条规则，其中 " + rules.Count(r => r.Enabled) +
+            var prompt = "将新增 " + rules.Count + " 条规则，其中 " + preview.Enabled +
                 " 条已启用。重复导入会重复创建规则。\n\n" + names +
                 (rules.Count > 6 ? "\n…" : "") +
                 "\n\n导入后可能立即生效，请仅导入可信来源的备份。" +

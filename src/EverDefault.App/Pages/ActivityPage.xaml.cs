@@ -17,6 +17,8 @@ namespace EverDefault.App
     public partial class ActivityPage : UserControl, IAppPage
     {
         private readonly IAppHost _host;
+        private readonly ActivitySearch _search = new ActivitySearch();
+        private DispatcherOperation _pendingScroll;
         private List<ActivityItem> _items = new List<ActivityItem>();
         private Dictionary<Guid, RuleBase> _rules = new Dictionary<Guid, RuleBase>();
         private List<RuleRow> _lastRules;
@@ -88,9 +90,9 @@ namespace EverDefault.App
             if (snapshot.Rules != null && !ReferenceEquals(snapshot.Rules, _lastRules))
             {
                 _lastRules = snapshot.Rules;
-                _rules = snapshot.Rules
-                    .GroupBy(r => r.Rule.Id)
-                    .ToDictionary(g => g.Key, g => g.First().Rule);
+                _rules = new Dictionary<Guid, RuleBase>(_lastRules.Count);
+                foreach (var row in _lastRules)
+                    if (!_rules.ContainsKey(row.Rule.Id)) _rules.Add(row.Rule.Id, row.Rule);
             }
 
             ClearButton.IsEnabled = !_clearing && snapshot.ServiceRunning && _items.Count > 0;
@@ -158,8 +160,10 @@ namespace EverDefault.App
 
         private void ScrollToTop()
         {
-            Dispatcher.BeginInvoke(new Action(() =>
+            if (_pendingScroll?.Status == DispatcherOperationStatus.Pending) return;
+            _pendingScroll = Dispatcher.BeginInvoke(new Action(() =>
             {
+                _pendingScroll = null;
                 var viewer = FindScrollViewer(ActivityList);
                 if (viewer != null)
                     viewer.ScrollToTop();
@@ -310,8 +314,8 @@ namespace EverDefault.App
         private void ApplyFilter()
         {
             var query = (SearchBox.Text ?? string.Empty).Trim();
-            var terms = DesktopPageTools.Terms(query);
-            var list = _items.Where(item => DesktopPageTools.Matches(item, _filter, terms)).ToList();
+            var list = _search.Filter(_items, _filter, query);
+            if (ReferenceEquals(_visible, list) && ActivityList.ItemsSource != null) return;
             var groups = DesktopPageTools.GroupRows(list);
             _visible = list;
             ActivityList.ItemsSource = groups;

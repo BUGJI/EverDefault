@@ -1,11 +1,8 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
-using EverDefault.Core.Engine;
-using EverDefault.Core.Model;
 using EverDefault.Ipc;
 
 namespace EverDefault.App.Services
@@ -30,14 +27,32 @@ namespace EverDefault.App.Services
             _resumePolling = resumePolling;
         }
 
+        private bool _busy;
+
         public void Export()
         {
-            _ = ExportAsync();
+            _ = RunAsync(ExportAsync, "导出");
         }
 
         public void Import()
         {
-            _ = ImportAsync();
+            _ = RunAsync(ImportAsync, "导入");
+        }
+
+        private async Task RunAsync(Func<Task> operation, string label)
+        {
+            if (_busy)
+            {
+                _host.ShowInfo("正在处理另一份备份，请稍后再试。");
+                return;
+            }
+            _busy = true;
+            try { await operation(); }
+            catch (Exception ex) when (!(ex is OutOfMemoryException))
+            {
+                _host.ShowWarning(label + "失败。\n" + ex.Message);
+            }
+            finally { _busy = false; }
         }
 
         private async Task ExportAsync()
@@ -45,12 +60,14 @@ namespace EverDefault.App.Services
             var response = await _host.SendAsync(IpcProtocol.CommandGetRules);
             if (!response.Success)
             {
-                _host.ShowInfo("后台保护未运行，无法导出：" + response.Error);
+                _host.ShowInfo("未能读取规则。\n" + response.Error);
                 return;
             }
 
-            var result = RuleCodec.DeserializeObject<RuleListResult>(response.Payload);
-            if (result == null || result.Rules.Count == 0)
+            var result = await Task.Run(() => RuleCodec.DeserializeObject<RuleListResult>(response.Payload));
+            if (result == null || result.Rules == null)
+                throw new InvalidDataException("后台没有返回完整的规则列表。");
+            if (result.Rules.Count == 0)
             {
                 _host.ShowInfo("当前没有保护项可导出。");
                 return;
@@ -59,7 +76,8 @@ namespace EverDefault.App.Services
             var dialog = new Microsoft.Win32.SaveFileDialog
             {
                 Filter = "JSON 文件 (*.json)|*.json|所有文件 (*.*)|*.*",
-                FileName = "everdefault-protections.json",
+                FileName = "everdefault-protections-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".json",
+                OverwritePrompt = false,
                 DefaultExt = ".json"
             };
 
@@ -77,16 +95,14 @@ namespace EverDefault.App.Services
             if (accepted != true)
                 return;
 
-            try
-            {
-                var document = RuleDocumentMapper.ToDocument(result.Rules);
-                File.WriteAllText(dialog.FileName, PipeJson.Serialize(document));
-                _host.ShowInfo("已导出 " + result.Rules.Count + " 条保护：\n" + dialog.FileName);
-            }
-            catch (Exception ex)
-            {
-                _host.ShowWarning("导出失败：" + ex.Message);
-            }
+            var path = dialog.FileName;
+            var overwrite = File.Exists(path);
+            if (overwrite && !_host.Confirm("文件已存在，是否用本次备份替换它？\n\n" + path, "替换文件", true))
+                return;
+
+            await Task.Run(() => RuleBackupFile.Write(path, result.Rules, overwrite));
+            _host.ShowInfo("已导出 " + result.Rules.Count + " 条保护。\n" + path +
+                "\n\n文件含明文规则，未包含系统设置、日志、暂停时间或还原基线。");
         }
 
         private async Task ImportAsync()
@@ -111,69 +127,52 @@ namespace EverDefault.App.Services
             if (accepted != true)
                 return;
 
-            RuleDocument document;
-            try
-            {
-                document = PipeJson.Deserialize<RuleDocument>(File.ReadAllText(dialog.FileName));
-            }
-            catch (Exception ex)
-            {
-                _host.ShowWarning("文件解析失败：" + ex.Message);
-                return;
-            }
-
-            if (document == null || document.Rules == null || document.Rules.Count == 0)
+            var path = dialog.FileName;
+            var rules = await Task.Run(() => RuleBackupFile.Read(path));
+            if (rules.Count == 0)
             {
                 _host.ShowInfo("文件中没有可导入的保护。");
                 return;
             }
 
-            var succeeded = 0;
-            var errors = new List<string>();
-            var rules = new List<RuleBase>();
+            var destructive = rules.Count(RuleApply.IsDestructive);
+            var names = string.Join("\n", rules.Take(6).Select(r => "• " +
+                PreviewName(string.IsNullOrWhiteSpace(r.Name) ? Display.Module(r.Module) : r.Name)));
+            var prompt = "将新增 " + rules.Count + " 条规则，其中 " + rules.Count(r => r.Enabled) +
+                " 条已启用。重复导入会重复创建规则。\n\n" + names +
+                (rules.Count > 6 ? "\n…" : "") +
+                "\n\n导入后可能立即生效，请仅导入可信来源的备份。" +
+                (destructive > 0 ? "\n其中 " + destructive + " 条涉及删除。即使跳过立即应用，已启用的规则仍可由后台执行。" : "");
+            if (!_host.Confirm(prompt, "确认导入", destructive > 0))
+                return;
 
-            foreach (var dto in document.Rules)
-            {
-                string error;
-                var rule = RuleDocumentMapper.ToRule(dto, out error);
-                if (rule == null)
-                {
-                    errors.Add(error);
-                    continue;
-                }
-
-                rules.Add(rule);
-            }
-
-            SaveApplyOutcome outcome = null;
-            if (rules.Count > 0)
-            {
-                outcome = await RuleApply.SaveAndRunAsync(
-                    _host, rules, showMessages: false);
-                if (outcome.Saved)
-                    succeeded = rules.Count;
-                else
-                    errors.Add("批量导入失败: " + outcome.Error);
-            }
-
+            var outcome = await RuleApply.SaveAndRunAsync(_host, rules, showMessages: false);
             _host.Refresh();
-
-            var message = "导入完成：成功 " + succeeded + " 条";
-            if (outcome != null && outcome.Saved)
+            if (!outcome.Saved)
             {
-                if (outcome.Declined)
-                    message += "\n删除类保护已导入，但未立即应用。";
-                else if (outcome.Result != null)
-                    message += "\n" + outcome.Result.Message;
+                _host.ShowWarning("未能确认这批 " + rules.Count + " 条规则已保存。请先查看规则列表再决定是否重试。\n" + outcome.Error);
+                return;
             }
 
-            if (errors.Count > 0)
-                message += "，失败 " + errors.Count + " 条：\n" + string.Join("\n", errors.Take(8));
-
-            if (errors.Count > 0)
-                _host.ShowWarning(message);
+            var message = "已保存 " + rules.Count + " 条规则。";
+            if (outcome.Declined)
+                _host.ShowInfo(message + "\n已跳过本次立即应用。");
+            else if (!RuleApply.FullyApplied(outcome.Result))
+                _host.ShowWarning(message + "\n" + RuleApply.DescribeResult(outcome.Result));
             else
-                _host.ShowInfo(message);
+                _host.ShowInfo(message + "\n" + RuleApply.DescribeResult(outcome.Result));
+        }
+
+        internal static string PreviewName(string name)
+        {
+            // Limit untrusted names to one short line in the confirmation dialog.
+            var label = new string(name.Take(64).Select(c => char.IsControl(c) ||
+                char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format ||
+                c == '\u2028' || c == '\u2029' ? ' ' : c).ToArray());
+            if (name.Length <= label.Length) return label;
+            if (char.IsHighSurrogate(label[label.Length - 1]))
+                label = label.Substring(0, label.Length - 1);
+            return label + "…";
         }
 
         private void PausePolling()

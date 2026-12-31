@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -20,6 +21,8 @@ namespace EverDefault.App
         private Guid? _selectedId;
         private bool _suppressSelection;
         private bool _suppressFilter;
+        private bool _busy;
+        private bool _externalChange;
         private List<RuleRow> _allRows = new List<RuleRow>();
         private List<RuleRow> _lastRules;
 
@@ -70,10 +73,22 @@ namespace EverDefault.App
                 _lastRules = snapshot.Rules;
                 _allRows = snapshot.Rules.Where(r => r.Rule.Module == _module).ToList();
 
-                if (_selectedId.HasValue && !_allRows.Any(r => r.Rule.Id == _selectedId.Value))
+                if (_selectedId.HasValue)
                 {
-                    _selectedId = null;
-                    Editor.Clear();
+                    var current = CurrentRule();
+                    _externalChange = current == null || !Editor.BasedOn(current.Rule);
+                    if (_externalChange && Editor.IsDirty)
+                    {
+                        Editor.ShowError(current == null
+                            ? "后台已删除此规则。已保留草稿，保存前会询问是否重建。"
+                            : "后台已更新此规则。已保留草稿，点击重置可载入最新内容。");
+                    }
+                    else if (_externalChange)
+                    {
+                        if (current == null) _selectedId = null;
+                        Editor.LoadRule(current?.Rule);
+                        _externalChange = false;
+                    }
                 }
 
                 RebuildView();
@@ -84,20 +99,21 @@ namespace EverDefault.App
             }
 
             OfflinePanel.Visibility = _serviceRunning ? Visibility.Collapsed : Visibility.Visible;
-            Editor.IsEnabled = _serviceRunning;
             UpdateButtons();
         }
 
         private void RebuildView()
         {
-            var filtered = _allRows.Where(Matches).ToList();
-            var currentIds = _viewRows.Select(r => r.Rule.Id).ToList();
-            var newIds = filtered.Select(r => r.Rule.Id).ToList();
+            var text = SearchBox.Text.Trim();
+            var item = FilterBox.SelectedItem as ComboBoxItem;
+            var tag = item == null ? null : item.Tag as string;
+            var filtered = _allRows.Where(r => Matches(r, text, tag)).ToList();
 
             _suppressSelection = true;
             try
             {
-                if (!currentIds.SequenceEqual(newIds))
+                if (_viewRows.Count != filtered.Count ||
+                    !_viewRows.Select(r => r.Rule.Id).SequenceEqual(filtered.Select(r => r.Rule.Id)))
                 {
                     _viewRows.Clear();
                     foreach (var row in filtered)
@@ -138,19 +154,18 @@ namespace EverDefault.App
                 : Visibility.Visible;
         }
 
-        private bool Matches(RuleRow row)
+        private static bool Matches(RuleRow row, string text, string tag)
         {
-            var text = SearchBox.Text.Trim();
             if (text.Length > 0
                 && !SearchText.Matches(row.Name, text)
                 && !SearchText.Matches(row.Target, text)
-                && !SearchText.Matches(row.Summary, text))
+                && !SearchText.Matches(row.Summary, text)
+                && !SearchText.Matches((row.Rule as CustomRegistryRule)?.ValueName ?? "", text)
+                && row.Rule.Id.ToString("D").IndexOf(text, StringComparison.OrdinalIgnoreCase) < 0)
             {
                 return false;
             }
 
-            var item = FilterBox.SelectedItem as ComboBoxItem;
-            var tag = item == null ? null : item.Tag as string;
             if (string.Equals(tag, "enabled", StringComparison.OrdinalIgnoreCase))
                 return row.Rule.Enabled;
             if (string.Equals(tag, "disabled", StringComparison.OrdinalIgnoreCase))
@@ -169,17 +184,34 @@ namespace EverDefault.App
 
         private void UpdateButtons()
         {
-            var current = CurrentRule();
+            var current = RulesList.SelectedItem as RuleRow;
+            bool available = _serviceRunning && !_busy;
+            bool selected = available && current != null && _selectedId == current.Rule.Id;
+            RulesList.IsEnabled = !_busy;
+            Editor.IsEnabled = available;
+            NewButton.IsEnabled = MoreButton.IsEnabled = available;
+            DeleteButton.IsEnabled = selected;
+            RunRuleButton.IsEnabled = selected && current.Rule.Enabled;
+            ChangeAppMenuItem.IsEnabled = selected && current.Rule is DefaultAppRule;
+            GroupApplyMenuItem.IsEnabled = ImportFormatsMenuItem.IsEnabled = TestRuleMenuItem.IsEnabled = available;
+            Editor.CanSave = available;
+        }
 
-            NewButton.IsEnabled = _serviceRunning;
-            MoreButton.IsEnabled = _serviceRunning;
-            DeleteButton.IsEnabled = _serviceRunning && current != null;
-            RunRuleButton.IsEnabled = _serviceRunning && current != null && current.Rule.Enabled;
-            ChangeAppMenuItem.IsEnabled = _serviceRunning && current != null && current.Rule is DefaultAppRule;
-            GroupApplyMenuItem.IsEnabled = _serviceRunning;
-            ImportFormatsMenuItem.IsEnabled = _serviceRunning;
-            TestRuleMenuItem.IsEnabled = _serviceRunning;
-            Editor.CanSave = _serviceRunning;
+        private async Task RunExclusive(Func<Task> operation)
+        {
+            if (_busy || !_serviceRunning) return;
+            _busy = true;
+            UpdateButtons();
+            try { await operation(); }
+            catch (Exception ex) when (!(ex is OutOfMemoryException))
+            {
+                _host.ShowWarning("未能确认操作结果，请刷新后核对。\n" + ex.Message);
+            }
+            finally
+            {
+                _busy = false;
+                UpdateButtons();
+            }
         }
 
         public bool HasUnsavedChanges
@@ -210,13 +242,17 @@ namespace EverDefault.App
 
         private void ResetEditorToSaved()
         {
+            _externalChange = false;
             var row = CurrentRule();
             if (row != null)
                 Editor.LoadRule(row.Rule);
             else if (Editor.IsNewDraft)
                 Editor.BeginNew();
             else
+            {
+                _selectedId = null;
                 Editor.Clear();
+            }
 
             UpdateButtons();
         }
@@ -247,13 +283,14 @@ namespace EverDefault.App
             }
 
             _selectedId = row.Rule.Id;
+            _externalChange = false;
             Editor.LoadRule(row.Rule);
             UpdateButtons();
         }
 
         private void OnNew(object sender, RoutedEventArgs e)
         {
-            if (!_serviceRunning)
+            if (!_serviceRunning || _busy)
                 return;
 
             if (!ConfirmDiscard("新建规则"))
@@ -262,13 +299,17 @@ namespace EverDefault.App
             _suppressSelection = true;
             RulesList.SelectedItem = null;
             _selectedId = null;
+            _externalChange = false;
             _suppressSelection = false;
 
             Editor.BeginNew();
             UpdateButtons();
         }
 
-        private async void OnDelete(object sender, RoutedEventArgs e)
+        private async void OnDelete(object sender, RoutedEventArgs e) =>
+            await RunExclusive(DeleteAsync);
+
+        private async Task DeleteAsync()
         {
             var current = CurrentRule();
             if (current == null)
@@ -277,14 +318,15 @@ namespace EverDefault.App
                 return;
             }
 
-            if (!_host.Confirm("删除规则「" + current.Name + "」？删除后不再保护它的目标。",
+            if (!_host.Confirm("删除规则「" + current.Name + "」？删除后不再保护它的目标。" +
+                    (Editor.IsDirty ? "\n当前未保存的修改也会丢失。" : ""),
                     "删除规则", true))
                 return;
 
             var response = await _host.SendAsync(IpcProtocol.CommandDeleteRule, current.Rule.Id.ToString());
             if (!response.Success)
             {
-                _host.ShowWarning("服务未运行，规则未删除：\n" + response.Error);
+                _host.ShowWarning("未能确认规则已删除。\n" + response.Error);
                 return;
             }
 
@@ -293,7 +335,10 @@ namespace EverDefault.App
             _host.Refresh();
         }
 
-        private async void OnRunSelected(object sender, RoutedEventArgs e)
+        private async void OnRunSelected(object sender, RoutedEventArgs e) =>
+            await RunExclusive(RunSelectedAsync);
+
+        private async Task RunSelectedAsync()
         {
             var current = CurrentRule();
             if (current == null)
@@ -301,6 +346,13 @@ namespace EverDefault.App
                 _host.ShowInfo("请先选择要执行的规则。");
                 return;
             }
+
+            if (Editor.IsDirty && !_host.Confirm(
+                "有未保存的修改。是否继续执行上次保存的版本？", "执行已保存版本", false))
+                return;
+            if (RuleApply.IsDestructive(current.Rule) && !_host.Confirm(
+                "执行规则「" + current.Name + "」可能移除匹配的注册表项。是否继续？", "立即执行", true))
+                return;
 
             var response = await _host.SendAsync(
                 IpcProtocol.CommandRunRule, current.Rule.Id.ToString());
@@ -311,22 +363,23 @@ namespace EverDefault.App
             }
 
             var result = PipeJson.Deserialize<RunNowResult>(response.Payload);
-            if (result == null)
-            {
-                _host.Refresh();
-                return;
-            }
-
-            if (result.Started && result.Failed == 0)
-                _host.ShowInfo(result.Message);
+            if (RuleApply.FullyApplied(result))
+                _host.ShowInfo(RuleApply.DescribeResult(result));
             else
-                _host.ShowWarning(result.Message);
+                _host.ShowWarning(RuleApply.DescribeResult(result));
 
             _host.Refresh();
         }
 
-        private async void OnEditorSave(object sender, EventArgs e)
+        private async void OnEditorSave(object sender, EventArgs e) =>
+            await RunExclusive(EditorSaveAsync);
+
+        private async Task EditorSaveAsync()
         {
+            if (_externalChange && !_host.Confirm(
+                "后台已更新或删除此规则。保存会覆盖最新内容或重新创建规则，是否继续？",
+                "仍然保存", true))
+                return;
             string error;
             var rule = Editor.BuildRule(out error);
             if (rule == null)
@@ -339,29 +392,26 @@ namespace EverDefault.App
                 _host, new[] { rule }, showMessages: false);
             if (!outcome.Saved)
             {
-                Editor.ShowError("服务未运行，规则未保存：\n" + outcome.Error);
+                Editor.ShowError("未能确认规则已保存，请核对规则列表。\n" + outcome.Error);
                 return;
             }
 
+            _externalChange = false;
             Editor.AcceptSaved(rule);
-            Editor.ShowStatus(DescribeSave(outcome));
+            ShowSaveOutcome(outcome);
             _selectedId = rule.Id;
             _host.Refresh();
             UpdateButtons();
         }
 
-        private static string DescribeSave(SaveApplyOutcome outcome)
+        private void ShowSaveOutcome(SaveApplyOutcome outcome)
         {
             if (outcome.Declined)
-                return "已保存，未立即应用";
-
-            if (outcome.Result == null)
-                return "已保存";
-
-            if (!outcome.Result.Started)
-                return "已保存（未应用）";
-
-            return outcome.Result.Failed > 0 ? "已保存，应用有失败" : "已保存并应用";
+                Editor.ShowStatus("已保存，未立即应用");
+            else if (RuleApply.FullyApplied(outcome.Result))
+                Editor.ShowStatus("已保存并应用");
+            else
+                Editor.ShowError("规则已保存。" + RuleApply.DescribeResult(outcome.Result));
         }
 
         private void OnEditorReset(object sender, EventArgs e)
@@ -373,7 +423,10 @@ namespace EverDefault.App
             ResetEditorToSaved();
         }
 
-        private async void OnChangeApp(object sender, RoutedEventArgs e)
+        private async void OnChangeApp(object sender, RoutedEventArgs e) =>
+            await RunExclusive(ChangeAppAsync);
+
+        private async Task ChangeAppAsync()
         {
             var current = CurrentRule();
             var primary = current == null ? null : current.Rule as DefaultAppRule;
@@ -397,6 +450,7 @@ namespace EverDefault.App
                 return;
             }
 
+            if (!ConfirmDiscard("更换应用")) return;
             var window = new ChangeAppWindow(extensions, primary.AppName ?? primary.ProgId)
             {
                 Owner = Window.GetWindow(this)
@@ -416,6 +470,7 @@ namespace EverDefault.App
                 MinOs = primary.MinOs,
                 MaxOs = primary.MaxOs,
                 CreatedUtc = primary.CreatedUtc,
+                PausedUntilUtc = primary.PausedUntilUtc,
                 UpdatedUtc = DateTime.UtcNow,
                 AppName = window.AppName,
                 AppPath = window.AppPath,
@@ -435,14 +490,18 @@ namespace EverDefault.App
                 return;
             }
 
+            _externalChange = false;
             _selectedId = updated.Id;
             Editor.LoadRule(updated);
-            Editor.ShowStatus(DescribeSave(outcome));
+            ShowSaveOutcome(outcome);
             _host.Refresh();
             UpdateButtons();
         }
 
-        private async void OnImportFormats(object sender, RoutedEventArgs e)
+        private async void OnImportFormats(object sender, RoutedEventArgs e) =>
+            await RunExclusive(ImportFormatsAsync);
+
+        private async Task ImportFormatsAsync()
         {
             var window = new ApplicationFormatsWindow { Owner = Window.GetWindow(this) };
             if (window.ShowDialog() != true || window.Rules == null || window.Rules.Count == 0)
@@ -451,7 +510,10 @@ namespace EverDefault.App
             await SaveRules(window.Rules);
         }
 
-        private async void OnGroupApply(object sender, RoutedEventArgs e)
+        private async void OnGroupApply(object sender, RoutedEventArgs e) =>
+            await RunExclusive(GroupApplyAsync);
+
+        private async Task GroupApplyAsync()
         {
             var window = new FormatGroupWindow { Owner = Window.GetWindow(this) };
             if (window.ShowDialog() != true || window.Rules == null || window.Rules.Count == 0)
@@ -460,7 +522,7 @@ namespace EverDefault.App
             await SaveRules(window.Rules);
         }
 
-        private async System.Threading.Tasks.Task SaveRules(IEnumerable<DefaultAppRule> rules)
+        private async Task SaveRules(IEnumerable<DefaultAppRule> rules)
         {
             var list = (rules ?? Enumerable.Empty<DefaultAppRule>())
                 .Where(r => r != null)
@@ -472,8 +534,12 @@ namespace EverDefault.App
             _host.Refresh();
         }
 
-        private async void OnTestRule(object sender, RoutedEventArgs e)
+        private async void OnTestRule(object sender, RoutedEventArgs e) =>
+            await RunExclusive(TestRuleAsync);
+
+        private async Task TestRuleAsync()
         {
+            if (!ConfirmDiscard("创建测试规则")) return;
             var rule = new CustomRegistryRule
             {
                 Name = "测试规则(仅记录)",
@@ -488,7 +554,7 @@ namespace EverDefault.App
             var response = await _host.SendAsync(IpcProtocol.CommandSaveRule, RuleCodec.Serialize(rule));
             if (!response.Success)
             {
-                _host.ShowWarning("服务未运行，无法创建测试规则：\n" + response.Error);
+                _host.ShowWarning("无法确认测试规则已创建。\n" + response.Error);
                 return;
             }
 
@@ -497,6 +563,7 @@ namespace EverDefault.App
                 "用 regedit 或命令行在下面这个键下新建/修改任意值，几秒后即可在“活动”页看到：\n" +
                 @"HKEY_CURRENT_USER\Software\EverDefaultTest\");
 
+            _externalChange = false;
             _selectedId = rule.Id;
             Editor.LoadRule(rule);
             _host.Refresh();
@@ -509,6 +576,7 @@ namespace EverDefault.App
             SearchPlaceholder.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
             ClearSearchButton.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
             RebuildView();
+            UpdateButtons();
         }
 
         private void OnClearSearch(object sender, RoutedEventArgs e)
@@ -529,6 +597,7 @@ namespace EverDefault.App
                 return;
 
             RebuildView();
+            UpdateButtons();
         }
 
         private void OnMoreClick(object sender, RoutedEventArgs e)
@@ -550,6 +619,7 @@ namespace EverDefault.App
 
         private void OnPageKeyDown(object sender, KeyEventArgs e)
         {
+            if (_busy) return;
             if (e.Key == Key.N && Keyboard.Modifiers == ModifierKeys.Control)
             {
                 OnNew(this, new RoutedEventArgs());
@@ -566,8 +636,7 @@ namespace EverDefault.App
             }
 
             if (e.Key == Key.Delete
-                && !(Keyboard.FocusedElement is TextBox)
-                && !(Keyboard.FocusedElement is ComboBox)
+                && RulesList.IsKeyboardFocusWithin
                 && DeleteButton.IsEnabled)
             {
                 OnDelete(this, new RoutedEventArgs());

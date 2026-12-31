@@ -233,6 +233,9 @@ namespace EverDefault.App
             var app = rule as DefaultAppRule;
             if (app != null)
             {
+                // Switching back from the advanced editor replaces the entire selection.
+                foreach (var option in _extensionOptions)
+                    option.IsSelected = false;
                 var hasProtocols = app.Protocols != null && app.Protocols.Count > 0;
                 CurrentDefaultRadio.IsChecked = hasProtocols;
                 SpecificAppRadio.IsChecked = !hasProtocols;

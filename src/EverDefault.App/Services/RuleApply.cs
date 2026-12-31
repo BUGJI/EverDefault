@@ -48,10 +48,26 @@ namespace EverDefault.App
             if (list.Count == 0)
             {
                 outcome.Error = "没有可保存的规则。";
+                if (showMessages) ShowOutcome(host, outcome, savedMessage);
                 return outcome;
             }
 
-            var payload = list.Select(RuleCodec.Serialize).ToList();
+            try { await SendAndReadAsync(host, list, outcome); }
+            catch (Exception ex) when (!(ex is OutOfMemoryException))
+            {
+                outcome.Error = ex.Message;
+                if (outcome.Saved)
+                    outcome.Result = new RunNowResult { Message = "未能确认应用结果，请查看活动记录。\n" + ex.Message };
+            }
+            if (showMessages) ShowOutcome(host, outcome, savedMessage);
+            return outcome;
+        }
+
+        private static async Task SendAndReadAsync(IAppHost host, List<RuleBase> list, SaveApplyOutcome outcome)
+        {
+            var payload = list.Count == 1
+                ? new List<string> { RuleCodec.Serialize(list[0]) }
+                : await Task.Run(() => list.Select(RuleCodec.Serialize).ToList());
             var destructive = list.Any(IsDestructive);
             IpcResponse response;
 
@@ -65,20 +81,14 @@ namespace EverDefault.App
                 outcome.Saved = response.Success;
                 outcome.Error = response.Error;
                 if (!outcome.Saved)
-                {
-                    if (showMessages)
-                        ShowOutcome(host, outcome, savedMessage);
-                    return outcome;
-                }
+                    return;
 
                 if (!host.Confirm(
                     "已保存。\n\n其中包含会删除注册表项的保护，立即应用可能会移除匹配到的项目。\n\n是否立即应用？",
                     "立即应用", true))
                 {
                     outcome.Declined = true;
-                    if (showMessages)
-                        ShowOutcome(host, outcome, savedMessage);
-                    return outcome;
+                    return;
                 }
 
                 var ids = list.Select(r => r.Id.ToString()).ToList();
@@ -112,10 +122,28 @@ namespace EverDefault.App
                 }
             }
 
-            if (showMessages)
-                ShowOutcome(host, outcome, savedMessage);
+        }
 
-            return outcome;
+        internal static bool FullyApplied(RunNowResult result)
+        {
+            return result != null && result.Started && result.Queued > 0 &&
+                   result.Succeeded == result.Queued && result.Failed == 0 &&
+                   result.Partial == 0 && result.Skipped == 0;
+        }
+
+        internal static string DescribeResult(RunNowResult result)
+        {
+            if (result == null)
+                return "后台未返回应用结果，请查看活动记录。";
+            if (result.Started && (result.Queued <= 0 ||
+                (long)result.Succeeded + result.Partial + result.Failed != result.Queued))
+                return "后台返回的执行数量不完整，请查看活动记录核对。";
+            if (!string.IsNullOrWhiteSpace(result.Message))
+                return result.Message;
+            if (!result.Started)
+                return "本次未执行。";
+            return "成功 " + result.Succeeded + " 条，部分完成 " + result.Partial +
+                   " 条，跳过 " + result.Skipped + " 条，失败 " + result.Failed + " 条。";
         }
 
         private static void ShowOutcome(
@@ -134,14 +162,8 @@ namespace EverDefault.App
             }
 
             var result = outcome.Result;
-            if (result == null)
-            {
-                host.ShowInfo(Join(savedMessage, "已保存。"));
-                return;
-            }
-
-            var text = Join(savedMessage, result.Message);
-            if (result.Started && result.Failed == 0)
+            var text = Join(savedMessage ?? "已保存。", DescribeResult(result));
+            if (FullyApplied(result))
                 host.ShowInfo(text);
             else
                 host.ShowWarning(text);

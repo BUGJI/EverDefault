@@ -36,7 +36,7 @@ namespace EverDefault.App.Services
                 return IpcResponse.Fail("no host");
 
             if (minutes > 0 && !monitoringEnabled)
-                await host.SendAsync(IpcProtocol.CommandSetMonitoring, true.ToString());
+                return IpcResponse.Fail("保护已关闭，请先开启保护。");
 
             return minutes > 0
                 ? await host.SendAsync(IpcProtocol.CommandPauseAll, minutes)
@@ -52,8 +52,9 @@ namespace EverDefault.App.Services
                 if (rule == null || !rule.Enabled)
                     continue;
 
-                rule.PausedUntilUtc = until;
-                changed.Add(rule);
+                var next = RuleClone.Clone(rule);
+                next.PausedUntilUtc = until;
+                changed.Add(next);
             }
 
             return changed;
@@ -68,8 +69,9 @@ namespace EverDefault.App.Services
                 if (rule == null || !rule.PausedUntilUtc.HasValue)
                     continue;
 
-                rule.PausedUntilUtc = null;
-                changed.Add(rule);
+                var next = RuleClone.Clone(rule);
+                next.PausedUntilUtc = null;
+                changed.Add(next);
             }
 
             return changed;

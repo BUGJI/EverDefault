@@ -115,6 +115,11 @@ namespace EverDefault.App
             get { return _isNew || _editingId.HasValue; }
         }
 
+        internal bool BasedOn(RuleBase rule)
+        {
+            return RuleDraft.SameContent(_editingBase, rule);
+        }
+
         public bool CanSave
         {
             get { return SaveButton.IsEnabled; }
@@ -244,6 +249,7 @@ namespace EverDefault.App
 
         public void ShowError(string error)
         {
+            ClearStatus();
             ValidationText.Text = string.IsNullOrWhiteSpace(error) ? "规则无效。" : error;
             ValidationText.Visibility = Shown;
         }
@@ -254,6 +260,12 @@ namespace EverDefault.App
             StatusText.Visibility = Shown;
             _statusTimer.Stop();
             _statusTimer.Start();
+        }
+
+        private void ClearStatus()
+        {
+            _statusTimer.Stop();
+            StatusText.Visibility = Hidden;
         }
 
         public void AcceptSaved(RuleBase rule)
@@ -273,6 +285,8 @@ namespace EverDefault.App
 
         private void ResetFields()
         {
+            ClearStatus();
+            FormScroll.ScrollToTop();
             NameBox.Text = string.Empty;
             ModeBox.SelectedValue = RuleMode.Monitor;
             ActionBox.SelectedValue = RuleAction.Restore;
@@ -458,9 +472,11 @@ namespace EverDefault.App
             if (_loading)
                 return;
 
+            ClearStatus();
             MarkDirty();
             UpdateConditionalVisibility();
-            UpdateSaveState();
+            var error = SoftValidation();
+            SaveButton.IsEnabled = _serviceAvailable && error == null;
 
             if (_module == RuleModule.DefaultApp)
             {
@@ -473,7 +489,6 @@ namespace EverDefault.App
                     ProgIdAdvanced.IsExpanded = true;
             }
 
-            var error = SoftValidation();
             ValidationText.Text = error ?? string.Empty;
             ValidationText.Visibility = error == null ? Hidden : Shown;
         }
@@ -637,6 +652,9 @@ namespace EverDefault.App
             error = null;
             try
             {
+                // The embedded editor and keyboard shortcuts do not use SaveButton.
+                error = SoftValidation();
+                if (error != null) return null;
                 RuleBase rule;
                 switch (_module)
                 {
@@ -670,6 +688,7 @@ namespace EverDefault.App
                     rule.MinOs = _editingBase.MinOs;
                     rule.MaxOs = _editingBase.MaxOs;
                     rule.CreatedUtc = _editingBase.CreatedUtc;
+                    rule.PausedUntilUtc = _editingBase.PausedUntilUtc;
                 }
 
                 if (_editingId.HasValue)
@@ -785,7 +804,10 @@ namespace EverDefault.App
                 ValueName = ValueNameBox.Text ?? string.Empty,
                 MatchType = (ValueMatchType)MatchTypeBox.SelectedValue,
                 ExpectedKind = Blank(ExpectedKindBox.Text),
-                ExpectedData = Blank(ExpectedDataBox.Text),
+                // Preserve significant whitespace and an explicitly empty imported value.
+                ExpectedData = ExpectedDataBox.Text.Length == 0
+                    ? ((_editingBase as CustomRegistryRule)?.ExpectedData == "" ? "" : null)
+                    : ExpectedDataBox.Text,
                 OnMismatch = onMismatch,
                 PolicyKey = policyKey
             };

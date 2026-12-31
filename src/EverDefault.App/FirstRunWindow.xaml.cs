@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -40,6 +41,65 @@ namespace EverDefault.App
         }
     }
 
+    // A timeout does not prove the engine rolled a write back. Never generate or send
+    // a second batch in this wizard. Once acknowledged, only settings can be retried.
+    internal sealed class FirstRunSave
+    {
+        private const string UnconfirmedRules = "无法确认保护是否已保存。请先关闭向导，核对“我的保护”后再决定是否重新运行。";
+        internal bool RulesSubmitted { get; private set; }
+        internal bool RulesSaved { get; private set; }
+        internal bool Completed { get; private set; }
+        private bool _busy;
+
+        internal async Task<string> SaveAsync(IAppHost host, AppSettings settings, bool startup, List<string> payload)
+        {
+            if (_busy || Completed) return "正在保存或已经完成。";
+            if (RulesSubmitted && !RulesSaved) return UnconfirmedRules;
+            if (RulesSubmitted && payload != null) return "保护已经保存，请仅保存设置。";
+            if (!host.ServiceRunning) return "后台服务未连接，请连接后再保存。";
+
+            _busy = true;
+            try
+            {
+                if (payload != null)
+                {
+                    RulesSubmitted = true;
+                    var saved = await host.SendAsync(IpcProtocol.CommandSaveRulesAndRun, payload);
+                    if (saved?.Success != true) return UnconfirmedRules + saved?.Error;
+                    RulesSaved = true;
+                    RunNowResult result;
+                    try { result = PipeJson.Deserialize<RunNowResult>(saved.Payload); }
+                    catch (Newtonsoft.Json.JsonException) { result = null; }
+                    if (!RuleApply.FullyApplied(result) || result.Succeeded != payload.Count)
+                        return "保护已保存，未确认全部应用。可仅保存设置，稍后核对活动。"
+                            + RuleApply.DescribeResult(result);
+                }
+
+                var pending = PipeJson.Deserialize<AppSettings>(PipeJson.Serialize(settings));
+                pending.RunAtStartup = startup;
+                pending.OnboardingCompleted = true;
+                var response = await host.SendAsync(IpcProtocol.CommandSaveSettings, pending);
+                if (response?.Success != true)
+                    return SettingsFailure(response?.Error);
+
+                settings.RunAtStartup = startup;
+                settings.OnboardingCompleted = true;
+                Completed = true;
+                return null;
+            }
+            catch (Exception ex) when (!(ex is OutOfMemoryException))
+            {
+                return RulesSubmitted && !RulesSaved ? UnconfirmedRules + ex.Message : SettingsFailure(ex.Message);
+            }
+            finally { _busy = false; }
+        }
+
+        private string SettingsFailure(string details)
+        {
+            return (RulesSaved ? "保护已保存。可单独重试设置。" : "") + "未确认设置保存成功。" + details;
+        }
+    }
+
     /// <summary>Three-step first-run wizard: recommended protections, auto-start, done.</summary>
     public partial class FirstRunWindow : DialogWindow
     {
@@ -49,6 +109,7 @@ namespace EverDefault.App
         private readonly List<Recommendation> _recommendations = new List<Recommendation>();
         private DispatcherTimer _serviceTimer;
         private bool _finishing;
+        private readonly FirstRunSave _save = new FirstRunSave();
 
         public FirstRunWindow(IAppHost host, AppSettings settings, IEnumerable<RuleBase> existing = null)
         {
@@ -72,27 +133,26 @@ namespace EverDefault.App
             };
         }
 
-        public bool Completed { get; private set; }
+        public bool Completed => _save.Completed;
 
         private void RefreshServiceText()
         {
             var running = _host.ServiceRunning;
             ServiceText.Text = running
-                ? "EverDefault 已连接后台保护，登录后会自动运行。"
+                ? "EverDefault 已连接后台保护。"
                 : "后台保护还没有运行，请先点下面的按钮启动。";
             StartServiceButton.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
-            StartButton.ToolTip = running
-                ? (_recommendations.Any(r => r.IsSelected && r.Available)
-                    ? null
-                    : "请至少勾选一项建议保护。")
-                : "请先启动后台保护。";
             UpdateStartButton();
         }
 
         private void UpdateStartButton()
         {
-            StartButton.IsEnabled = _host.ServiceRunning
-                                    && _recommendations.Any(r => r.IsSelected && r.Available);
+            var selected = _recommendations.Any(r => r.IsSelected && r.Available);
+            var available = _save.RulesSubmitted ? _save.RulesSaved : selected;
+            StartButton.IsEnabled = !_finishing && _host.ServiceRunning && available;
+            StartButton.ToolTip = !_host.ServiceRunning ? "请先启动后台保护。"
+                : _save.RulesSubmitted ? (_save.RulesSaved ? "已保存的保护不会再次提交。" : "请先关闭向导核对保护列表。")
+                : selected ? null : "请至少勾选一项建议保护。";
         }
 
         private void OnRecommendationToggled(object sender, RoutedEventArgs e)
@@ -102,6 +162,7 @@ namespace EverDefault.App
 
         private void OnSelectAll(object sender, RoutedEventArgs e)
         {
+            if (_finishing || _save.RulesSubmitted) return;
             foreach (var recommendation in _recommendations)
             {
                 if (recommendation.Available)
@@ -112,6 +173,7 @@ namespace EverDefault.App
 
         private void OnSelectNone(object sender, RoutedEventArgs e)
         {
+            if (_finishing || _save.RulesSubmitted) return;
             foreach (var recommendation in _recommendations)
                 recommendation.IsSelected = false;
             UpdateStartButton();
@@ -168,6 +230,12 @@ namespace EverDefault.App
             }
 
             base.OnClosed(e);
+        }
+
+        protected override void OnClosing(CancelEventArgs e)
+        {
+            base.OnClosing(e);
+            if (_finishing) e.Cancel = true;
         }
 
         private void BuildRecommendations()
@@ -262,67 +330,95 @@ namespace EverDefault.App
 
         private async void OnStart(object sender, RoutedEventArgs e)
         {
+            await FinishAsync(false);
+        }
+
+        private async void OnSkip(object sender, RoutedEventArgs e)
+        {
+            if (_finishing) return;
+            if (_save.RulesSubmitted)
+            {
+                DialogResult = false;
+                return;
+            }
+            await FinishAsync(true);
+        }
+
+        private async Task FinishAsync(bool skip)
+        {
+            if (_finishing || Completed || (_save.RulesSubmitted && !_save.RulesSaved)) return;
             if (!_host.ServiceRunning)
             {
-                SetStatus("后台服务未运行，暂时无法保存保护。请稍后再试，或到设置里启动服务。", true);
+                RefreshServiceText();
+                SetStatus("后台服务未连接，暂时无法保存。可以先关闭向导，稍后再试。", true);
                 return;
             }
 
-            var selected = _recommendations.Where(r => r.IsSelected && r.Available).ToList();
-            if (selected.Count == 0)
+            _finishing = true;
+            SetSavingState();
+            try
             {
-                SetStatus("请至少勾选一项。", true);
-                return;
-            }
+                List<string> payload = null;
+                if (!skip && !_save.RulesSaved)
+                {
+                    var selected = _recommendations.Where(r => r.IsSelected && r.Available).ToList();
+                    if (selected.Count == 0)
+                    {
+                        SetStatus("请至少勾选一项。", true);
+                        return;
+                    }
 
-            StartButton.IsEnabled = false;
-            SetStatus("正在保存保护...", false);
+                    var extensions = selected.SelectMany(r => r.Extensions)
+                        .Where(ext => !IsCovered(ext, false)).ToList();
+                    var protocols = selected.SelectMany(r => r.Protocols)
+                        .Where(p => !IsCovered(p, true)).ToList();
+                    if (extensions.Count > 0 || protocols.Count > 0)
+                    {
+                        var rules = ProtectionBuilder.BuildCurrentRules(extensions, protocols);
+                        if (rules.Count == 0)
+                        {
+                            SetStatus("没有读取到当前默认程序，请稍后再试。", true);
+                            return;
+                        }
+                        payload = rules.Select(RuleCodec.Serialize).ToList();
+                    }
+                }
 
-            var extensions = selected.SelectMany(r => r.Extensions)
-                .Where(ext => !IsCovered(ext, false))
-                .ToList();
-            var protocols = selected.SelectMany(r => r.Protocols)
-                .Where(p => !IsCovered(p, true))
-                .ToList();
+                SetStatus(payload == null ? "正在保存设置…" : "正在保存保护和设置…", false);
+                var error = await _save.SaveAsync(_host, _settings, StartupCheck.IsChecked == true, payload);
+                if (error != null)
+                {
+                    SetStatus(error, true);
+                    if (_save.RulesSubmitted) _host.Refresh();
+                    return;
+                }
 
-            _settings.RunAtStartup = StartupCheck.IsChecked == true;
-
-            if (extensions.Count == 0 && protocols.Count == 0)
-            {
-                _settings.OnboardingCompleted = true;
-                Completed = true;
-                await _host.SendAsync(IpcProtocol.CommandSaveSettings, _settings);
                 _host.ApplyUserSettings(_settings);
-                DialogResult = true;
-                return;
+                _host.Refresh();
             }
-
-            var rules = ProtectionBuilder.BuildCurrentRules(extensions, protocols);
-
-            if (rules.Count == 0)
+            catch (Exception ex) when (!(ex is OutOfMemoryException))
             {
-                UpdateStartButton();
-                SetStatus("没有读取到当前默认程序，请稍后再试。", true);
-                return;
+                if (Completed) _host.ShowWarning("设置已保存，界面刷新失败。" + ex.Message);
+                else SetStatus("无法完成首次设置。" + ex.Message, true);
             }
-
-            var payload = rules.Select(RuleCodec.Serialize).ToList();
-            var saveResponse = await _host.SendAsync(IpcProtocol.CommandSaveRulesAndRun, payload);
-
-            _settings.OnboardingCompleted = true;
-            Completed = true;
-            await _host.SendAsync(IpcProtocol.CommandSaveSettings, _settings);
-            _host.ApplyUserSettings(_settings);
-
-            if (!saveResponse.Success)
+            finally
             {
-                SetStatus("保存失败：" + saveResponse.Error, true);
-                UpdateStartButton();
-                return;
+                _finishing = false;
+                SetSavingState();
             }
+            if (Completed) DialogResult = !skip;
+        }
 
-            _host.Refresh();
-            DialogResult = true;
+        private void SetSavingState()
+        {
+            // The recommendation list and its select-all actions share one container.
+            var choices = RecommendationList.Parent as UIElement ?? RecommendationList;
+            choices.IsEnabled = !_finishing && !_save.RulesSubmitted;
+            StartupCheck.IsEnabled = !_finishing && (!_save.RulesSubmitted || _save.RulesSaved);
+            SkipButton.IsEnabled = !_finishing;
+            SkipButton.Content = _save.RulesSubmitted ? "稍后再说" : "跳过";
+            StartButton.Content = _save.RulesSaved ? "仅存设置" : "开始保护";
+            RefreshServiceText();
         }
 
         private void SetStatus(string text, bool error)
@@ -330,24 +426,6 @@ namespace EverDefault.App
             StatusText.Text = text;
             StatusText.Foreground = TryFindResource(error ? "DangerBrush" : "TextSecondaryBrush") as Brush
                                     ?? Brushes.Gray;
-        }
-
-        private async void OnSkip(object sender, RoutedEventArgs e)
-        {
-            if (_finishing)
-                return;
-
-            _finishing = true;
-            SkipButton.IsEnabled = false;
-            StartButton.IsEnabled = false;
-            _settings.RunAtStartup = StartupCheck.IsChecked == true;
-            _settings.OnboardingCompleted = true;
-            Completed = true;
-            if (_host.ServiceRunning)
-                await _host.SendAsync(IpcProtocol.CommandSaveSettings, _settings);
-
-            _host.ApplyUserSettings(_settings);
-            DialogResult = false;
         }
     }
 }

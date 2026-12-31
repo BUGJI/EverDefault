@@ -21,6 +21,7 @@
     <ProjectReference Include="..\EverDefault.Registry\EverDefault.Registry.csproj" />
     <Reference Include="System.Net.Http" />
     <InternalsVisibleTo Include="EverDefault.Tests" />
+    <InternalsVisibleTo Include="EverDefault.DesktopSmoke" />
   </ItemGroup>
 
 </Project>

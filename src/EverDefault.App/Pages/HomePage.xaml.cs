@@ -15,6 +15,7 @@ namespace EverDefault.App
     public partial class HomePage : UserControl, IAppPage
     {
         private readonly IAppHost _host;
+        private readonly Func<string, AssociationKind, AssociationEntry> _resolve;
         private RefreshSnapshot _snapshot;
         private AppSettings _settings;
         private List<RuleRow> _lastRules;
@@ -26,9 +27,12 @@ namespace EverDefault.App
         private bool _docsCovered;
         private bool _nsCovered;
 
-        public HomePage(IAppHost host)
+        public HomePage(IAppHost host) : this(host, AssociationCatalog.Resolve) { }
+
+        internal HomePage(IAppHost host, Func<string, AssociationKind, AssociationEntry> resolve)
         {
             _host = host;
+            _resolve = resolve;
             InitializeComponent();
             ApplySnapshot(new RefreshSnapshot { ServiceStarting = true });
         }
@@ -53,7 +57,6 @@ namespace EverDefault.App
                 tone, waiting ? "\uE769" : tone == "SuccessBrush" ? "\uE73E" : "\uE7BA");
             HeroCard.BorderBrush = TryFindResource(_feedback.HasConflicts && _feedback.MonitoringEnabled
                 && !_feedback.Paused ? "WarningBrush" : "CardBorderBrush") as Brush;
-            ManageProtectionButton.Visibility = _feedback.ShowManage ? Visibility.Visible : Visibility.Collapsed;
             ReconnectButton.Visibility = _feedback.CanReconnect ? Visibility.Visible : Visibility.Collapsed;
             ProtectionActions.Visibility = _feedback.Connected ? Visibility.Visible : Visibility.Collapsed;
             UpdateActions();
@@ -92,7 +95,10 @@ namespace EverDefault.App
 
         private void UpdateActions()
         {
-            bool available = _feedback.Connected && !_pauseBusy;
+            bool manage = _feedback.ShowManage && !_feedback.Automatic;
+            ManageProtectionButton.Visibility = manage ? Visibility.Visible : Visibility.Collapsed;
+            PauseButton.Visibility = PauseMenuButton.Visibility = manage ? Visibility.Collapsed : Visibility.Visible;
+            bool available = _feedback.Connected && !_pauseBusy && !manage;
             PauseButton.IsEnabled = available;
             PauseButton.Content = _pauseBusy ? "正在更新…" : _feedback.PauseLabel;
             PauseButton.ToolTip = _pauseBusy ? "正在等待后台确认。" : _feedback.PauseHint;
@@ -393,17 +399,16 @@ namespace EverDefault.App
         private void UpdateRecommendations(IList<RuleBase> rules)
         {
             var browserCovered = AreTargetsCovered(
-                rules, new[] { "http", "https", "mailto" }, true);
+                rules, new[] { "http", "https", "mailto" }, AssociationKind.UrlProtocol, out var browser);
             var docsCovered = AreTargetsCovered(
-                rules, new[] { ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx" }, false);
+                rules, new[] { ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx" },
+                AssociationKind.FileExtension, out var document);
             _browserCovered = browserCovered;
             _docsCovered = docsCovered;
             _nsCovered = rules.Any(r => r.Module == RuleModule.NameSpace);
 
-            BrowserStateText.Text = DescribeAssociation(rules, "http", AssociationKind.UrlProtocol,
-                browserCovered);
-            DocsStateText.Text = DescribeAssociation(rules, ".pdf", AssociationKind.FileExtension,
-                docsCovered);
+            BrowserStateText.Text = DescribeAssociation(browser, browserCovered);
+            DocsStateText.Text = DescribeAssociation(document, docsCovered);
 
             SetRecommendationState(BrowserButton, BrowserDoneBadge, browserCovered, "保护浏览器和邮件");
             SetRecommendationState(DocsButton, DocsDoneBadge, docsCovered, "保护文档");
@@ -439,15 +444,15 @@ namespace EverDefault.App
                 doneBadge.Visibility = covered ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        private static bool AreTargetsCovered(
-            IEnumerable<RuleBase> rules, IEnumerable<string> targets, bool protocol)
+        private bool AreTargetsCovered(IEnumerable<RuleBase> rules, string[] targets,
+            AssociationKind kind, out AssociationEntry first)
         {
+            first = null;
             var any = false;
-            foreach (var target in targets)
+            for (int i = 0; i < targets.Length; i++)
             {
-                var entry = AssociationCatalog.Resolve(
-                    target,
-                    protocol ? AssociationKind.UrlProtocol : AssociationKind.FileExtension);
+                var entry = _resolve(targets[i], kind);
+                if (i == 0) first = entry;
                 if (entry == null || string.IsNullOrWhiteSpace(entry.AppName))
                     continue;
 
@@ -459,10 +464,8 @@ namespace EverDefault.App
             return any;
         }
 
-        private static string DescribeAssociation(
-            IEnumerable<RuleBase> rules, string target, AssociationKind kind, bool covered)
+        private static string DescribeAssociation(AssociationEntry entry, bool covered)
         {
-            var entry = AssociationCatalog.Resolve(target, kind);
             if (entry == null || string.IsNullOrWhiteSpace(entry.AppName))
                 return "尚未设置默认程序";
 

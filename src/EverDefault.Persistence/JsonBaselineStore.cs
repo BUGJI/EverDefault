@@ -8,7 +8,7 @@ using EverDefault.Persistence.Json;
 
 namespace EverDefault.Persistence
 {
-    public sealed class JsonBaselineStore : IBaselineStore
+    public sealed class JsonBaselineStore : ICancelableBaselineStore
     {
         private readonly object _sync = new object();
         private readonly string _path;
@@ -81,6 +81,22 @@ namespace EverDefault.Persistence
                 var list = _pending ?? new List<BaselineRecord>(Load());
                 if (list.RemoveAll(b => wanted.Contains(b.RuleId)) > 0)
                     Persist(list);
+            }
+        }
+
+        internal void Stage(Action edit, Action<string, List<BaselineRecord>> commit)
+        {
+            lock (_sync)
+            {
+                if (_batchDepth != 0) throw new InvalidOperationException("Baseline batch already open.");
+                BeginBatch();
+                try
+                {
+                    edit();
+                    commit(_path, _pending);
+                    if (_pending != null) _cache = _pending;
+                }
+                finally { CancelBatch(); }
             }
         }
 

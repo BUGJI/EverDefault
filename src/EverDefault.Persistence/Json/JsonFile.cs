@@ -73,25 +73,48 @@ namespace EverDefault.Persistence.Json
             WriteAtomic(path, writer => JsonSerializer.Create(Serializer.Settings).Serialize(writer, value));
         }
 
+        // The destination already is a unique unpublished staging name. Avoid
+        // nesting a second random suffix and rename, especially on net48 paths.
+        internal static void Stage<T>(string path, T value)
+        {
+            using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var writer = new StreamWriter(stream, new UTF8Encoding(false, true)))
+            {
+                JsonSerializer.Create(Serializer.Settings).Serialize(writer, value);
+                writer.Flush();
+                stream.Flush(true);
+            }
+        }
+
         /// <summary>Writes to a uniquely named temp file, flushes to disk, then replaces the target.</summary>
-        internal static void WriteAtomic(string path, Action<TextWriter> write)
+        internal static void WriteAtomic(string path, Action<TextWriter> write, bool preserveOriginal = false)
         {
             var directory = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(directory))
                 Directory.CreateDirectory(directory);
 
             var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            bool created = false;
             try
             {
                 using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))
                 {
-                    write(writer);
-                    writer.Flush();
-                    stream.Flush(true);
+                    created = true;
+                    using (var writer = new StreamWriter(stream, new UTF8Encoding(false, true)))
+                    {
+                        write(writer);
+                        writer.Flush();
+                        stream.Flush(true);
+                    }
                 }
 
-                if (File.Exists(path))
+                if (preserveOriginal)
+                {
+                    // Publish a recovered log and keep the exact source in the same
+                    // replacement. Never fall back to overwriting an unarchived file.
+                    File.Replace(temp, path, path + ".recovery-" + Guid.NewGuid().ToString("N"));
+                }
+                else if (File.Exists(path))
                 {
                     try
                     {
@@ -106,12 +129,13 @@ namespace EverDefault.Persistence.Json
                 {
                     File.Move(temp, path);
                 }
+                created = false;
             }
             finally
             {
                 try
                 {
-                    if (File.Exists(temp))
+                    if (created && File.Exists(temp))
                         File.Delete(temp);
                 }
                 catch

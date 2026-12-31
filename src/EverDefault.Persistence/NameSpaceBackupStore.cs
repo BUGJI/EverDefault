@@ -70,7 +70,10 @@ namespace EverDefault.Persistence
                 if (backup.CreatedUtc == default(DateTime))
                     backup.CreatedUtc = DateTime.UtcNow;
 
-                JsonFile.Write(PathFor(backup.Id), backup);
+                var path = PathFor(backup.Id);
+                if (File.Exists(path) && !IsBackupFile(path))
+                    throw new IOException("Existing file is not a matching backup: " + backup.Id);
+                JsonFile.Write(path, backup);
                 Trim(backup.Id);
                 return backup.Id;
             }
@@ -84,7 +87,7 @@ namespace EverDefault.Persistence
             lock (_sync)
             {
                 var path = PathFor(id);
-                if (!File.Exists(path))
+                if (!File.Exists(path) || !IsBackupFile(path))
                     return false;
 
                 File.Delete(path);
@@ -94,9 +97,28 @@ namespace EverDefault.Persistence
 
         private NameSpaceBackup ReadMatching(string id)
         {
-            var backup = JsonFile.Read<NameSpaceBackup>(PathFor(id));
-            return backup != null && string.Equals(backup.Id, id, StringComparison.OrdinalIgnoreCase)
-                ? backup : null;
+            try
+            {
+                // A directory listing must never rename a malformed or unrelated file.
+                var backup = JsonFile.ReadStrict<NameSpaceBackup>(PathFor(id));
+                return backup != null && string.Equals(backup.Id, id, StringComparison.OrdinalIgnoreCase)
+                    ? backup : null;
+            }
+            catch (InvalidDataException) { return null; }
+        }
+
+        private static bool IsBackupFile(string path)
+        {
+            try
+            {
+                var document = JsonFile.ReadStrict<JObject>(path);
+                var id = document?.GetValue("Id", StringComparison.OrdinalIgnoreCase);
+                return id != null && id.Type == JTokenType.String &&
+                       string.Equals((string)id, Path.GetFileNameWithoutExtension(path),
+                           StringComparison.OrdinalIgnoreCase) &&
+                       document.GetValue("Keys", StringComparison.OrdinalIgnoreCase) is JArray;
+            }
+            catch (InvalidDataException) { return false; }
         }
 
         private List<NameSpaceBackup> LoadAll()
@@ -154,15 +176,7 @@ namespace EverDefault.Persistence
                     if (!keep || !_verified.TryGetValue(file.Name, out previous) ||
                         previous.LastWriteTimeUtc != file.LastWriteTimeUtc || previous.Length != file.Length)
                     {
-                        // ReadStrict leaves damaged files alone. A JSON file with an
-                        // unrelated schema or mismatched ID is not ours to remove.
-                        var document = JsonFile.ReadStrict<JObject>(file.FullName);
-                        var id = document?.GetValue("Id", StringComparison.OrdinalIgnoreCase);
-                        if (id == null || id.Type != JTokenType.String ||
-                            !string.Equals((string)id, Path.GetFileNameWithoutExtension(file.Name),
-                                StringComparison.OrdinalIgnoreCase) ||
-                            !(document.GetValue("Keys", StringComparison.OrdinalIgnoreCase) is JArray))
-                            continue;
+                        if (!IsBackupFile(file.FullName)) continue;
                     }
                     if (keep)
                         retained[file.Name] = file;

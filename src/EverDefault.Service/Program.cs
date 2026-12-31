@@ -240,6 +240,8 @@ namespace EverDefault.Service
 
         private static EngineHost Build()
         {
+            // Resolve an interrupted paired write before loading rules or running migrations.
+            RuleFilePair.Recover(DataPaths.RulesFile, DataPaths.BaselinesFile);
             var ruleStore = new JsonRuleStore();
             var baselineStore = new JsonBaselineStore();
             var logStore = new JsonChangeLogStore();

@@ -436,7 +436,7 @@ namespace EverDefault.Service.Hosting
             {
                 RuleStoreBatch.Commit(_rules, _baselines, () => _rules.DeleteMany(list),
                     () => _baselines.DeleteForRules(list));
-            });
+            }, removesRules: true);
         }
 
         public RunNowResult RunAllNow()

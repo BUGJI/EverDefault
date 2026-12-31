@@ -20,7 +20,7 @@ namespace EverDefault.Tests
         }
 
         [Fact]
-        public void LegacyRequestsRemainUnconditional()
+        public void LegacyRequestsParseWithoutAPreconditionSoTheDispatcherCanRejectThem()
         {
             var old = new AppSettings { MonitoringEnabled = false, Theme = ThemeMode.Dark };
             var parsed = SettingsWrite.Parse(PipeJson.Serialize(old), out var expected);

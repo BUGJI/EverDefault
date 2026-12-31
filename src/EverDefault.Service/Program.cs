@@ -140,7 +140,7 @@ namespace EverDefault.Service
             }
 
             var client = new PipeClient();
-            var payload = new System.Collections.Generic.List<string>();
+            var payload = new System.Collections.Generic.List<Core.Model.RuleBase>();
             foreach (var dto in document.Rules)
             {
                 string error;
@@ -151,7 +151,7 @@ namespace EverDefault.Service
                     continue;
                 }
 
-                payload.Add(RuleCodec.Serialize(rule));
+                payload.Add(rule);
             }
 
             if (payload.Count == 0)
@@ -160,7 +160,7 @@ namespace EverDefault.Service
                 return;
             }
 
-            var response = client.Send(IpcProtocol.CommandSaveRules, payload);
+            var response = client.Send(IpcProtocol.CommandChangeRules, RuleChange.Save(payload, null));
             Console.WriteLine(response.Success
                 ? "ok   " + payload.Count + " rule(s)"
                 : "FAIL -> " + response.Error);
@@ -191,7 +191,7 @@ namespace EverDefault.Service
                 }
             };
 
-            var response = client.Send(IpcProtocol.CommandSaveRule, RuleCodec.Serialize(rule));
+            var response = client.Send(IpcProtocol.CommandChangeRules, RuleChange.Save(new[] { rule }, null));
             Console.WriteLine("saveRule success=" + response.Success + " error=" + (response.Error ?? "-"));
 
             var list = client.Send(IpcProtocol.CommandGetRules);

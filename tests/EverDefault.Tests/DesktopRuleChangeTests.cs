@@ -83,6 +83,25 @@ namespace EverDefault.Tests
         }
 
         [Fact]
+        public void LegacyBatchMustContainExplicitAndUniqueIdentities()
+        {
+            var original = new DefaultAppRule();
+            var raw = RuleCodec.Serialize(original);
+            var missing = Newtonsoft.Json.Linq.JObject.Parse(raw);
+            missing.Remove(nameof(RuleBase.CreatedUtc));
+            Assert.Throws<InvalidDataException>(() => RuleChange.ParseLegacySave(
+                IpcProtocol.CommandSaveRule, PipeJson.Serialize(missing.ToString())));
+            missing = Newtonsoft.Json.Linq.JObject.Parse(raw);
+            missing.Remove(nameof(RuleBase.Id));
+            Assert.Throws<InvalidDataException>(() => RuleChange.ParseLegacySave(
+                IpcProtocol.CommandSaveRule, PipeJson.Serialize(missing.ToString())));
+            Assert.Throws<InvalidDataException>(() => RuleChange.ParseLegacySave(
+                IpcProtocol.CommandSaveRules, PipeJson.Serialize(new[] { raw, raw })));
+            Assert.Throws<InvalidDataException>(() => RuleChange.ParseLegacySave(
+                IpcProtocol.CommandRunRule, PipeJson.Serialize(raw)));
+        }
+
+        [Fact]
         public void ConditionalCommandUsesExecutionAccess()
         {
             Assert.True(IpcAuthorizationPolicy.IsKnownCommand(IpcProtocol.CommandChangeRules));

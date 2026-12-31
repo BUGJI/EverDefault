@@ -14,6 +14,7 @@ namespace EverDefault.Service.Hosting
         private readonly Action _reload;
         private readonly Func<bool> _disposed;
         private RuleCatalogSnapshot _failedRefresh;
+        private DateTime _lastDeletionUtc;
 
         internal RuleChangeWriter(object gate, RuleCatalog catalog, Action reload, Func<bool> disposed)
         {
@@ -23,14 +24,20 @@ namespace EverDefault.Service.Hosting
             _disposed = disposed;
         }
 
-        // Legacy saves and deletes use the same critical section. The conditional
-        // path already holds the (reentrant) reload lock when it calls these methods.
-        internal void Commit(Action write)
+        // The conditional path already holds the (reentrant) reload lock.
+        internal void Commit(Action write, bool removesRules = false)
         {
             lock (_gate)
             {
                 if (_disposed()) throw new ObjectDisposedException(nameof(EngineHost));
                 write();
+                if (removesRules)
+                {
+                    // A draft saved after its rule was deleted must not become a new
+                    // insertion. Keep the cutoff even if publishing the catalog fails.
+                    var now = DateTime.UtcNow;
+                    if (now > _lastDeletionUtc) _lastDeletionUtc = now;
+                }
                 _failedRefresh = _catalog.Current;
                 try
                 {
@@ -74,9 +81,11 @@ namespace EverDefault.Service.Hosting
             {
                 if (_disposed()) throw new ObjectDisposedException(nameof(EngineHost));
                 snapshot = _catalog.Read(out var revision);
+                if (change.LegacyCreateOnly && !FreshLegacyBatch(change, startedUtc))
+                    return IpcResponse.Fail(RuleChange.UpgradeMessage);
                 if (ReferenceEquals(_failedRefresh, snapshot) ||
                     !Matches(change, snapshot, startedUtc, revision))
-                    return IpcResponse.Fail(RuleChange.ConflictMessage);
+                    return IpcResponse.Fail(change.LegacyCreateOnly ? RuleChange.UpgradeMessage : RuleChange.ConflictMessage);
 
                 if (change.Kind == RuleChangeKind.Delete)
                 {
@@ -88,6 +97,8 @@ namespace EverDefault.Service.Hosting
                 {
                     save(change.Items.Select(item => item.Value));
                     snapshot = _catalog.Read(out revision);
+                    if (change.Kind == RuleChangeKind.Save && change.LegacyCreateOnly)
+                        return IpcResponse.Ok();
                     if (change.Kind == RuleChangeKind.Save)
                         return IpcResponse.Ok(PipeJson.Serialize(new RuleChangeReceipt
                         {
@@ -101,6 +112,18 @@ namespace EverDefault.Service.Hosting
             var result = change.Kind == RuleChangeKind.RunAll ? runAll(snapshot) : run(ids, snapshot);
             if (saving) result.Message = "已保存。" + result.Message;
             return IpcResponse.Ok(PipeJson.Serialize(result));
+        }
+
+        private bool FreshLegacyBatch(RuleChange change, DateTime startedUtc)
+        {
+            // 2.x preserves CreatedUtc on edits, but can regenerate UpdatedUtc.
+            // Only allow missing IDs created strictly after startup and the last
+            // deletion. A clock tie or a delayed batch is deliberately rejected.
+            if (startedUtc == default(DateTime) || startedUtc.Kind != DateTimeKind.Utc) return false;
+            var floor = startedUtc > _lastDeletionUtc ? startedUtc : _lastDeletionUtc;
+            var now = DateTime.UtcNow;
+            return change.Items.All(item => item.ExpectMissing && item.Value.CreatedUtc > floor &&
+                item.Value.CreatedUtc <= now);
         }
 
         private static bool Matches(RuleChange change, RuleCatalogSnapshot snapshot,

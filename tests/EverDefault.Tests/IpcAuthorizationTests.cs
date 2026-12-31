@@ -50,6 +50,7 @@ namespace EverDefault.Tests
 
             var writeCommands = new[]
             {
+                IpcProtocol.CommandChangeRules,
                 IpcProtocol.CommandSaveRule,
                 IpcProtocol.CommandSaveRules,
                 IpcProtocol.CommandDeleteRule,
@@ -239,11 +240,23 @@ namespace EverDefault.Tests
                 Assert.True(allowedRead.Success);
                 Assert.True(host.GetSettings().MonitoringEnabled);
 
-                var allowedWrite = dispatcher.Handle(
+                var legacyWrite = dispatcher.Handle(
                     new IpcRequest
                     {
                         Command = IpcProtocol.CommandSaveSettings,
                         Payload = PipeJson.Serialize(new AppSettings { MonitoringEnabled = false })
+                    },
+                    Identity(UserSid, admin: true));
+                Assert.False(legacyWrite.Success);
+                Assert.Equal(RuleChange.UpgradeMessage, legacyWrite.Error);
+                Assert.True(host.GetSettings().MonitoringEnabled);
+
+                var allowedWrite = dispatcher.Handle(
+                    new IpcRequest
+                    {
+                        Command = IpcProtocol.CommandSaveSettings,
+                        Payload = PipeJson.Serialize(SettingsWrite.Create(
+                            new AppSettings { MonitoringEnabled = false }, host.GetSettings()))
                     },
                     Identity(UserSid, admin: true));
                 Assert.True(allowedWrite.Success);

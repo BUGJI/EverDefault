@@ -43,6 +43,21 @@ namespace EverDefault.Tests
         }
 
         [Fact]
+        public void ConfirmedRecreationCannotBeDeletedWithThePreviousDraftToken()
+        {
+            var original = Draft();
+            var draft = RuleClone.Clone(original);
+            RuleDraft.SetCreationTime(draft, original, null, original.CreatedUtc);
+            Assert.Equal(original.Id, draft.Id);
+            Assert.False(RuleDraft.StillCurrent(original, draft, true));
+            Assert.NotEqual(RuleChange.Fingerprint(original), RuleChange.Fingerprint(draft));
+
+            var retry = RuleClone.Clone(original);
+            RuleDraft.SetCreationTime(retry, original, draft, DateTime.UtcNow);
+            Assert.Equal(RuleChange.Fingerprint(draft), RuleChange.Fingerprint(retry));
+        }
+
+        [Fact]
         public void ConfirmedTargetMustNotChangeDuringThePrompt()
         {
             var original = Draft();

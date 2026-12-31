@@ -55,50 +55,19 @@ namespace EverDefault.Service.Hosting
                         return _host.ChangeRules(RuleChange.Parse(request.Payload));
 
                     case IpcProtocol.CommandSaveRule:
-                        var ruleJson = PipeJson.Deserialize<string>(request.Payload);
-                        var rule = RuleCodec.Deserialize(ruleJson);
-                        if (rule == null)
-                            return IpcResponse.Fail("invalid rule payload");
-                        var ruleValidationError = RuleTargetValidator.Validate(rule);
-                        if (ruleValidationError != null)
-                            return IpcResponse.Fail(ruleValidationError);
-                        _host.SaveRule(rule);
-                        return IpcResponse.Ok();
-
                     case IpcProtocol.CommandSaveRules:
-                        var ruleJsonList = PipeJson.Deserialize<System.Collections.Generic.List<string>>(request.Payload);
-                        if (ruleJsonList == null || ruleJsonList.Count == 0)
-                            return IpcResponse.Ok();
+                    case IpcProtocol.CommandSaveRuleAndRun:
+                    case IpcProtocol.CommandSaveRulesAndRun:
+                        return _host.ChangeRules(RuleChange.ParseLegacySave(request.Command, request.Payload));
 
-                        var rules = new System.Collections.Generic.List<RuleBase>();
-                        foreach (var json in ruleJsonList)
-                        {
-                            var parsed = RuleCodec.Deserialize(json);
-                            if (parsed == null)
-                                return IpcResponse.Fail("invalid rule payload in batch");
-                            var validationError = RuleTargetValidator.Validate(parsed);
-                            if (validationError != null)
-                                return IpcResponse.Fail(validationError);
-                            rules.Add(parsed);
-                        }
-
-                        _host.SaveRules(rules);
-                        return IpcResponse.Ok();
-
+                    // These requests only contain IDs (or no payload at all). Neither
+                    // the last poll nor the pipe user identifies the confirmed version.
                     case IpcProtocol.CommandDeleteRule:
-                        _host.DeleteRule(Guid.Parse(PipeJson.Deserialize<string>(request.Payload)));
-                        return IpcResponse.Ok();
-
                     case IpcProtocol.CommandDeleteRules:
-                        var idList = PipeJson.Deserialize<System.Collections.Generic.List<string>>(request.Payload);
-                        if (idList == null || idList.Count == 0)
-                            return IpcResponse.Ok();
-
-                        var ids = new System.Collections.Generic.List<Guid>();
-                        foreach (var raw in idList)
-                            ids.Add(Guid.Parse(raw));
-                        _host.DeleteRules(ids);
-                        return IpcResponse.Ok();
+                    case IpcProtocol.CommandRunRule:
+                    case IpcProtocol.CommandRunRules:
+                    case IpcProtocol.CommandRunAll:
+                        return IpcResponse.Fail(RuleChange.UpgradeMessage);
 
                     case IpcProtocol.CommandGetLog:
                         var query = string.IsNullOrEmpty(request.Payload)
@@ -123,6 +92,7 @@ namespace EverDefault.Service.Hosting
 
                     case IpcProtocol.CommandSaveSettings:
                         var next = SettingsWrite.Parse(request.Payload, out var expected);
+                        if (expected == null) return IpcResponse.Fail(RuleChange.UpgradeMessage);
                         _host.SaveSettings(next, expected);
                         return IpcResponse.Ok();
 
@@ -158,50 +128,6 @@ namespace EverDefault.Service.Hosting
                     case IpcProtocol.CommandRestoreNameSpaceBackup:
                         return IpcResponse.Ok(PipeJson.Serialize(
                             _host.RestoreNameSpaceBackup(PipeJson.Deserialize<string>(request.Payload))));
-
-                    case IpcProtocol.CommandRunAll:
-                        return IpcResponse.Ok(PipeJson.Serialize(_host.RunAllNow()));
-
-                    case IpcProtocol.CommandRunRule:
-                        return IpcResponse.Ok(PipeJson.Serialize(
-                            _host.RunRuleNow(Guid.Parse(PipeJson.Deserialize<string>(request.Payload)))));
-
-                    case IpcProtocol.CommandRunRules:
-                        var runIdList = PipeJson.Deserialize<System.Collections.Generic.List<string>>(request.Payload);
-                        var runIds = new System.Collections.Generic.List<Guid>();
-                        foreach (var raw in runIdList ?? new System.Collections.Generic.List<string>())
-                            runIds.Add(Guid.Parse(raw));
-                        return IpcResponse.Ok(PipeJson.Serialize(_host.RunRulesNow(runIds)));
-
-                    case IpcProtocol.CommandSaveRuleAndRun:
-                        var runRuleJson = PipeJson.Deserialize<string>(request.Payload);
-                        var runRule = RuleCodec.Deserialize(runRuleJson);
-                        if (runRule == null)
-                            return IpcResponse.Fail("invalid rule payload");
-                        var runRuleValidationError = RuleTargetValidator.Validate(runRule);
-                        if (runRuleValidationError != null)
-                            return IpcResponse.Fail(runRuleValidationError);
-                        return IpcResponse.Ok(PipeJson.Serialize(_host.SaveRuleAndRun(runRule)));
-
-                    case IpcProtocol.CommandSaveRulesAndRun:
-                        var runRuleJsonList = PipeJson.Deserialize<System.Collections.Generic.List<string>>(request.Payload);
-                        if (runRuleJsonList == null || runRuleJsonList.Count == 0)
-                            return IpcResponse.Ok(PipeJson.Serialize(
-                                _host.SaveRulesAndRun(new System.Collections.Generic.List<RuleBase>())));
-
-                        var savedRules = new System.Collections.Generic.List<RuleBase>();
-                        foreach (var json in runRuleJsonList)
-                        {
-                            var parsed = RuleCodec.Deserialize(json);
-                            if (parsed == null)
-                                return IpcResponse.Fail("invalid rule payload in batch");
-                            var runValidationError = RuleTargetValidator.Validate(parsed);
-                            if (runValidationError != null)
-                                return IpcResponse.Fail(runValidationError);
-                            savedRules.Add(parsed);
-                        }
-
-                        return IpcResponse.Ok(PipeJson.Serialize(_host.SaveRulesAndRun(savedRules)));
 
                     default:
                         return IpcResponse.Fail("unknown command: " + request.Command);

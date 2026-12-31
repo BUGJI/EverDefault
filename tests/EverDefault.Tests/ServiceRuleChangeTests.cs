@@ -239,6 +239,77 @@ namespace EverDefault.Tests
 
         // Model only persistence and the final execution boundary. No OS, registry,
         // service process or filesystem calls are needed to race two serialized clients.
+        [Theory]
+        [InlineData(IpcProtocol.CommandSaveRule, false, false)]
+        [InlineData(IpcProtocol.CommandSaveRules, true, false)]
+        [InlineData(IpcProtocol.CommandSaveRuleAndRun, false, true)]
+        [InlineData(IpcProtocol.CommandSaveRulesAndRun, true, true)]
+        public void LegacySavesOnlyInsertNewRulesAndNeverExecuteAnExistingOne(string command, bool many, bool run)
+        {
+            var original = Rule("current");
+            var created = Rule("created");
+            var host = new MemoryHost(original) { StartedUtc = original.CreatedUtc.AddHours(-1) };
+            var stale = Rename(original, "stale");
+            stale.UpdatedUtc = DateTime.UtcNow; // legacy editors write the current time
+            var request = many ? new[] { created, stale } : new[] { stale };
+            Assert.Equal(RuleChange.UpgradeMessage, host.Old(command, request).Error);
+            Assert.Equal("current", Assert.Single(host.Rows).Name);
+            Assert.Equal(0, host.Runs);
+            Assert.Equal(0, host.Writes);
+
+            var response = host.Old(command, new[] { created });
+            Assert.True(response.Success, response.Error);
+            Assert.Equal(2, host.Rows.Count);
+            Assert.Equal(1, host.Writes);
+            Assert.Equal(run ? 1 : 0, host.Runs);
+            if (run) Assert.Equal(1, PipeJson.Deserialize<RunNowResult>(response.Payload).Succeeded);
+            else Assert.Null(response.Payload);
+            Assert.False(host.Old(command, new[] { created }).Success);
+            Assert.Equal(1, host.Writes);
+            Assert.Equal(run ? 1 : 0, host.Runs);
+        }
+
+        [Fact]
+        public void LegacyDraftCannotResurrectADeletedRuleEvenAcrossRestart()
+        {
+            var before = Rule("deleted");
+            before.CreatedUtc = DateTime.UtcNow.AddMinutes(-1);
+            var host = new MemoryHost(before) { StartedUtc = before.CreatedUtc.AddHours(-1) };
+            Assert.True(host.Send(RuleChange.Delete(new[] { before })).Success);
+            Assert.Equal(RuleChange.UpgradeMessage, host.Old(IpcProtocol.CommandSaveRule, new[] { before }).Error);
+            Assert.Empty(host.Rows);
+            var restarted = new MemoryHost { StartedUtc = before.CreatedUtc.AddSeconds(1) };
+            Assert.False(restarted.Old(IpcProtocol.CommandSaveRuleAndRun, new[] { before }).Success);
+            Assert.Empty(restarted.Rows);
+            Assert.Equal(0, restarted.Runs);
+            before.CreatedUtc = restarted.StartedUtc;
+            Assert.False(restarted.Old(IpcProtocol.CommandSaveRule, new[] { before }).Success);
+            before.CreatedUtc = DateTime.UtcNow.AddHours(1);
+            Assert.False(restarted.Old(IpcProtocol.CommandSaveRule, new[] { before }).Success);
+        }
+
+        [Fact]
+        public async Task OldAndNewClientsRacingToCreateOneIdHaveExactlyOneWinner()
+        {
+            var first = Rule("legacy");
+            var second = Rename(first, "new");
+            var host = new MemoryHost { StartedUtc = first.CreatedUtc.AddMinutes(-1) };
+            var start = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            async Task<IpcResponse> Client(bool old)
+            {
+                await start.Task.ConfigureAwait(false);
+                return old ? host.Old(IpcProtocol.CommandSaveRule, new[] { first })
+                    : host.Send(RuleChange.Save(new[] { second }, null));
+            }
+            var a = Client(true);
+            var b = Client(false);
+            start.SetResult(true);
+            var answers = await Task.WhenAll(a, b);
+            Assert.Single(answers, r => r.Success);
+            Assert.Equal(answers[0].Success ? "legacy" : "new", Assert.Single(host.Rows).Name);
+            Assert.Equal(1, host.Writes);
+        }
+
         private sealed class MemoryHost : ISettingsStore, IRuleModuleHandler
         {
             private readonly object _gate = new object();
@@ -267,6 +338,15 @@ namespace EverDefault.Tests
                 _writer.Apply(RuleChange.Parse(PipeJson.Serialize(request)), StartedUtc,
                     LegacySave, LegacyDelete, Run, RunAll);
 
+            internal IpcResponse Old(string command, RuleBase[] rules)
+            {
+                var single = command == IpcProtocol.CommandSaveRule || command == IpcProtocol.CommandSaveRuleAndRun;
+                var wire = single ? PipeJson.Serialize(RuleCodec.Serialize(rules.Single())) :
+                    PipeJson.Serialize(rules.Select(RuleCodec.Serialize).ToList());
+                return _writer.Apply(RuleChange.ParseLegacySave(command, wire), StartedUtc,
+                    LegacySave, LegacyDelete, Run, RunAll);
+            }
+
             internal RuleChangeReceipt Receipt()
             {
                 _catalog.Read(out var revision);
@@ -289,7 +369,7 @@ namespace EverDefault.Tests
                 Assert.True(Monitor.IsEntered(_gate));
                 Rows.RemoveAll(row => ids.Contains(row.Id));
                 Writes++;
-            });
+            }, removesRules: true);
 
             internal void Reload()
             {

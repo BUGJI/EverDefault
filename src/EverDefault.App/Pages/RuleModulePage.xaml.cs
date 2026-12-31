@@ -370,7 +370,8 @@ namespace EverDefault.App
         {
             // Polling may already have replaced the selected row while the draft stayed open.
             var version = Editor.DraftVersion;
-            var expected = Editor.EditingBase;
+            var original = Editor.EditingBase;
+            var expected = original;
             if (_externalChange)
             {
                 var target = CurrentRule()?.Rule;
@@ -417,8 +418,7 @@ namespace EverDefault.App
                 }
             }
 
-            // A retry may have found an earlier successful creation. Keep its identity.
-            if (expected != null) rule.CreatedUtc = expected.CreatedUtc;
+            RuleDraft.SetCreationTime(rule, original, expected, DateTime.UtcNow);
             var outcome = await RuleApply.SaveAndRunAsync(
                 _host, new[] { rule }, showMessages: false, expected: expected == null ? null : new[] { expected });
             if (Editor.DraftVersion != version)

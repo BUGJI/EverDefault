@@ -41,6 +41,16 @@ namespace EverDefault.App
 
     internal static class RuleDraft
     {
+        // Explicitly re-creating a deleted rule keeps its ID but must invalidate
+        // pre-deletion fingerprints even when the user kept all editable fields.
+        internal static void SetCreationTime(RuleBase draft, RuleBase original, RuleBase expected, DateTime now)
+        {
+            if (expected != null)
+                draft.CreatedUtc = expected.CreatedUtc; // edit or confirmed retry
+            else if (original != null)
+                draft.CreatedUtc = now == original.CreatedUtc ? now.AddTicks(1) : now;
+        }
+
         // A confirmation dialog pumps dispatcher events. The original row can
         // have been replaced, filtered out or removed by the time it closes.
         internal static RuleRow FindRow(IEnumerable<RuleRow> rows, Guid? id)

@@ -40,6 +40,11 @@ namespace EverDefault.Ipc
     public sealed class RuleChange
     {
         public const string ConflictMessage = "规则已发生变化。请刷新并核对最新内容后重试。";
+        public const string UpgradeMessage = "旧版请求无法核对原始版本，未执行操作。请升级客户端，刷新并核对后重试。";
+
+        // Set only by the adapter for the old commands, never by the wire payload.
+        [JsonIgnore]
+        public bool LegacyCreateOnly { get; private set; }
 
         public RuleChangeKind Kind { get; set; }
         public bool RequireConflict { get; set; }
@@ -117,6 +122,48 @@ namespace EverDefault.Ipc
                 Items = new List<RuleChangeItem>(),
                 Receipt = receipt
             };
+
+        /// <summary>
+        /// Old editors send the replacement object, never the original. Decode an
+        /// insert intent only. The writer checks absence and age under its commit lock.
+        /// </summary>
+        public static RuleChange ParseLegacySave(string command, string payload)
+        {
+            bool single = command == IpcProtocol.CommandSaveRule || command == IpcProtocol.CommandSaveRuleAndRun;
+            if (!single && command != IpcProtocol.CommandSaveRules && command != IpcProtocol.CommandSaveRulesAndRun)
+                throw Invalid();
+            var inputs = single ? new List<string> { PipeJson.Deserialize<string>(payload) }
+                : PipeJson.Deserialize<List<string>>(payload);
+            if (inputs == null || inputs.Count == 0) throw Invalid();
+
+            var ids = new HashSet<Guid>();
+            var items = new List<RuleChangeItem>(inputs.Count);
+            foreach (var raw in inputs)
+            {
+                if (string.IsNullOrWhiteSpace(raw)) throw Invalid();
+                // RuleBase supplies a new GUID and the current time when fields are
+                // omitted. Neither generated default is evidence of a new rule.
+                var json = JObject.Parse(raw, new JsonLoadSettings
+                {
+                    DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error
+                });
+                var stamp = json[nameof(RuleBase.CreatedUtc)];
+                if (!Guid.TryParse((string)json[nameof(RuleBase.Id)], out var id) ||
+                    id == Guid.Empty || !ids.Add(id) || stamp?.Type != JTokenType.Date)
+                    throw Invalid();
+                var value = RuleCodec.Deserialize(raw);
+                if (value == null || value.Id != id || value.CreatedUtc.Kind != DateTimeKind.Utc ||
+                    value.CreatedUtc != (DateTime)stamp) throw Invalid();
+                items.Add(new RuleChangeItem { Id = id, ExpectMissing = true, Value = value });
+            }
+            bool run = command == IpcProtocol.CommandSaveRuleAndRun || command == IpcProtocol.CommandSaveRulesAndRun;
+            return new RuleChange
+            {
+                Kind = run ? RuleChangeKind.SaveAndRun : RuleChangeKind.Save,
+                LegacyCreateOnly = true,
+                Items = items
+            };
+        }
 
         public static RuleChange Parse(string payload)
         {

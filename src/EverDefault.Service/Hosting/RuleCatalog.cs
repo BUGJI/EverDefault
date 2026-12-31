@@ -21,12 +21,13 @@ namespace EverDefault.Service.Hosting
         private readonly List<RuleBase> _rules;
         private readonly Dictionary<Guid, RuleBase> _byId;
         private readonly HashSet<Guid> _ambiguous;
-        private readonly List<ConflictReport> _reports;
+        private readonly IReadOnlyList<ConflictReport> _reports;
         private readonly HashSet<Guid> _conflictingIds;
         private readonly IReadOnlyCollection<Guid> _conflictingView;
 
         // Status polling needs only the count. Reading Rules clones every nested collection.
         public int RuleCount => _rules.Count;
+        public int ConflictCount => _reports.Count;
 
         public static readonly RuleCatalogSnapshot Empty = new RuleCatalogSnapshot(
             new List<RuleBase>(),
@@ -46,11 +47,12 @@ namespace EverDefault.Service.Hosting
             // Detect against the private copy. Only this class can take ownership
             // of a list without cloning its mutable rules a second time.
             var owned = RuleClone.CloneAll(source);
-            return new RuleCatalogSnapshot(owned, detector.Detect(owned), null);
+            var reports = detector.Detect(owned, out var affected);
+            return new RuleCatalogSnapshot(owned, reports, affected, true);
         }
 
         private RuleCatalogSnapshot(List<RuleBase> owned, IReadOnlyList<ConflictReport> reports,
-            HashSet<Guid> conflicting)
+            HashSet<Guid> conflicting, bool ownsIndex = false)
         {
             _rules = owned;
             _byId = new Dictionary<Guid, RuleBase>(_rules.Count);
@@ -67,7 +69,18 @@ namespace EverDefault.Service.Hosting
                 }
             }
 
-            _reports = new List<ConflictReport>(reports?.Count ?? 0);
+            // Detection already used the private copies. Avoid enumerating all
+            // pairs here: large indexes construct only the requested reports.
+            if (ownsIndex)
+            {
+                _reports = reports;
+                _conflictingIds = conflicting;
+                _conflictingView = new List<Guid>(conflicting).AsReadOnly();
+                return;
+            }
+
+            var copies = new List<ConflictReport>(reports?.Count ?? 0);
+            _reports = copies;
             if (reports != null)
             {
                 foreach (var report in reports)
@@ -77,7 +90,7 @@ namespace EverDefault.Service.Hosting
 
                     var first = ResolveRule(report.First, _byId);
                     var second = ResolveRule(report.Second, _byId);
-                    _reports.Add(new ConflictReport
+                    copies.Add(new ConflictReport
                     {
                         First = first,
                         Second = second,

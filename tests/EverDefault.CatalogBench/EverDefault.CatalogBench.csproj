@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <CatalogSourceRoot Condition="'$(CatalogSourceRoot)' == ''">$(MSBuildThisFileDirectory)..\..</CatalogSourceRoot>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(CatalogSourceRoot)\src\EverDefault.Core\EverDefault.Core.csproj" />
+    <ProjectReference Include="$(CatalogSourceRoot)\src\EverDefault.Service\EverDefault.Service.csproj" />
+  </ItemGroup>
+</Project>

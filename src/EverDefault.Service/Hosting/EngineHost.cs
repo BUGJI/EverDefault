@@ -136,6 +136,7 @@ namespace EverDefault.Service.Hosting
         {
             lock (_reloadSync)
             {
+                if (_disposed) return;
                 var settings = _settings.Load();
                 _authorization = new IpcAuthorizationPolicy(HostMode, settings.ServiceAuthorizedSids);
                 _userScope = new UserScope(settings.TargetUserScope);
@@ -151,10 +152,9 @@ namespace EverDefault.Service.Hosting
                 var plans = new List<WatchPlan>();
                 var scheduled = new List<RuleBase>();
 
-                foreach (var rule in snapshot.Rules.Where(
-                    r => r.Enabled && !snapshot.Conflicting.Contains(r.Id)))
+                foreach (var rule in snapshot.CopyRules())
                 {
-                    if (!rule.Supports(family))
+                    if (!rule.Enabled || snapshot.IsConflicting(rule.Id) || !rule.Supports(family))
                         continue;
 
                     IRuleModuleHandler handler;
@@ -181,6 +181,7 @@ namespace EverDefault.Service.Hosting
                     }
                 }
 
+                _execution.PublishAutomaticPlan(snapshot, scheduled.Concat(plans.Select(plan => plan.Rule)));
                 _watchers.Rebuild(plans);
                 _scheduler.Configure(scheduled);
             }
@@ -188,8 +189,12 @@ namespace EverDefault.Service.Hosting
 
         public void StopMonitoring()
         {
-            _watchers.StopAll();
-            _scheduler.Stop();
+            lock (_reloadSync)
+            {
+                _execution.StopAutomatic();
+                _watchers.StopAll();
+                _scheduler.Stop();
+            }
         }
 
         /// <summary>Re-checks the loaded user hives and reloads when the resolved scope changes.</summary>
@@ -239,14 +244,14 @@ namespace EverDefault.Service.Hosting
 
         private void OnWatcherChanged(RuleBase rule, IRuleModuleHandler handler)
         {
-            _execution.RunRule(rule, handler, ChangeOrigin.Watcher);
+            _execution.RunAutomatic(rule, handler, ChangeOrigin.Watcher);
         }
 
         private void OnRuleDue(RuleBase rule)
         {
             IRuleModuleHandler handler;
             if (rule != null && _handlers.TryGetValue(rule.Module, out handler))
-                _execution.RunRule(rule, handler, ChangeOrigin.Scheduler);
+                _execution.RunAutomatic(rule, handler, ChangeOrigin.Scheduler);
         }
 
         private void MaintainLog(AppSettings settings)
@@ -327,11 +332,13 @@ namespace EverDefault.Service.Hosting
             {
                 RulesRevision = revision,
                 StartedUtc = _startedUtc,
-                Rules = snapshot.Rules.ToList(),
-                Conflicts = snapshot.ConflictReports.Select(c => c.ToString()).ToList(),
+                Rules = snapshot.CopyRules(),
+                Conflicts = snapshot.ConflictMessages(),
                 ConflictingRuleIds = snapshot.Conflicting.ToList()
             };
         }
+
+        internal List<string> GetConflicts() => _catalog.Current.ConflictMessages();
 
         public void SaveRule(RuleBase rule)
         {
@@ -415,29 +422,16 @@ namespace EverDefault.Service.Hosting
             if (list.Count == 0)
                 return new RunNowResult { Message = "没有可保存的规则。" };
 
-            SaveRules(list);
-
-            var settings = _settings.Load();
-            if (!settings.MonitoringEnabled)
+            RuleCatalogSnapshot saved;
+            lock (_reloadSync)
             {
-                return new RunNowResult
-                {
-                    Skipped = list.Count,
-                    Message = "已保存。保护已关闭，未执行；开启保护后再应用。"
-                };
+                SaveRules(list);
+                saved = _catalog.Current;
             }
 
-            var eligible = list.Where(r => _execution.IsRunnable(r, settings)).ToList();
-            if (eligible.Count == 0)
-            {
-                return new RunNowResult
-                {
-                    Skipped = list.Count,
-                    Message = "已保存，但没有可执行的规则（停用/冲突/不适用）。"
-                };
-            }
-
-            var result = _execution.ExecuteManualRun(eligible, list.Count);
+            // Upsert keeps the last definition for a repeated ID. Run only the
+            // published definition, once, rather than replaying discarded input.
+            var result = _execution.RunRulesNow(list.Select(rule => rule.Id), saved);
             result.Message = "已保存。" + result.Message;
             return result;
         }
@@ -518,10 +512,12 @@ namespace EverDefault.Service.Hosting
 
         public void Dispose()
         {
-            if (_disposed)
-                return;
-
-            _disposed = true;
+            lock (_reloadSync)
+            {
+                if (_disposed) return;
+                _disposed = true;
+                _execution.StopAutomatic();
+            }
             _watchers.Dispose();
             _scheduler.Dispose();
 

@@ -86,7 +86,7 @@ namespace EverDefault.App
                 () => window.Dispatcher.Invoke(new Action(() => window.Navigate("activity"))),
                 () => window.Dispatcher.Invoke(new Action(() => window.Navigate("settings"))),
                 minutes => window.Dispatcher.Invoke(new Action(() => window.PauseFor(minutes))),
-                () => (bool)window.Dispatcher.Invoke(new Func<bool>(window.ConfirmExit)));
+                window.ConfirmExitAsync);
             window.AttachTray(_tray);
 
             window.NotificationRequested += message =>

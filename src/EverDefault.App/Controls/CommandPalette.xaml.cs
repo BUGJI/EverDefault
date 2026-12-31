@@ -28,6 +28,8 @@ namespace EverDefault.App
     {
         private const int MaxVisible = 60;
 
+        private IInputElement _returnFocus;
+        private int _session;
         private List<PaletteCommand> _all = new List<PaletteCommand>();
         private List<PaletteCommand> _matches = new List<PaletteCommand>();
 
@@ -43,18 +45,23 @@ namespace EverDefault.App
 
         public void Open(IEnumerable<PaletteCommand> commands)
         {
+            if (!IsOpen) _returnFocus = Keyboard.FocusedElement;
+            var session = ++_session;
             _all = (commands ?? Enumerable.Empty<PaletteCommand>())
                 .Where(c => c != null && !string.IsNullOrWhiteSpace(c.Title))
                 .ToList();
 
-            Visibility = Visibility.Visible;
-            QueryBox.Text = string.Empty;
-            ApplyFilter();
+            if (QueryBox.Text.Length == 0 || !IsOpen)
+            {
+                QueryBox.Clear();
+                Visibility = Visibility.Visible;
+                ApplyFilter();
+            }
+            else QueryBox.Clear();
             Dispatcher.BeginInvoke(new Action(() =>
             {
-                QueryBox.Focus();
+                if (session != _session || !IsOpen) return;
                 Keyboard.Focus(QueryBox);
-                SelectFirst();
             }), DispatcherPriority.Input);
         }
 
@@ -64,18 +71,22 @@ namespace EverDefault.App
                 return;
 
             Visibility = Visibility.Collapsed;
+            _session++;
             ResultList.ItemsSource = null;
+            _all.Clear();
+            _matches.Clear();
+            var previous = _returnFocus as UIElement;
+            _returnFocus = null;
+            if (previous != null && previous.IsVisible && previous.IsEnabled)
+                previous.Focus();
         }
 
         private void ApplyFilter()
         {
             var query = (QueryBox.Text ?? string.Empty).Trim();
-            _matches = query.Length == 0
-                ? _all.Take(MaxVisible).ToList()
-                : _all.Where(c => SearchText.Matches(c.Title, query) || SearchText.Matches(c.Subtitle, query))
-                    .Take(MaxVisible)
-                    .ToList();
-
+            int total;
+            _matches = DesktopPageTools.FindCommands(_all, query, MaxVisible, out total);
+            ResultCount.Text = total > MaxVisible ? "已显示前 " + MaxVisible + " 项，共 " + total + " 项" : "共 " + total + " 项";
             ResultList.ItemsSource = _matches;
             EmptyHint.Visibility = _matches.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             QueryPlaceholder.Visibility = query.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -128,7 +139,17 @@ namespace EverDefault.App
 
         private void OnQueryKeyDown(object sender, KeyEventArgs e)
         {
-            if (e.Key == Key.Down)
+            if (e.Key == Key.PageUp || e.Key == Key.PageDown)
+            {
+                if (_matches.Count != 0)
+                {
+                    var next = ResultList.SelectedIndex + (e.Key == Key.PageUp ? -8 : 8);
+                    ResultList.SelectedIndex = Math.Min(_matches.Count - 1, Math.Max(0, next));
+                    ResultList.ScrollIntoView(ResultList.SelectedItem);
+                }
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Down)
             {
                 MoveSelection(1);
                 e.Handled = true;

@@ -6,7 +6,7 @@
             <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="Padding" Value="14,5" />
+            <Setter Property="Padding" Value="10,5" />
             <Setter Property="MinHeight" Value="28" />
             <Setter Property="FontSize" Value="{StaticResource FontSizeBody}" />
             <Setter Property="Cursor" Value="Hand" />
@@ -42,19 +42,25 @@
         </Grid.RowDefinitions>
 
         <StackPanel Grid.Row="0">
-            <TextBlock Text="活动" Style="{StaticResource PageTitle}" />
+            <DockPanel>
+                <Button x:Name="ExportButton" DockPanel.Dock="Right" Content="导出筛选结果…" IsEnabled="False"
+                        Click="OnExport" ToolTip="导出当前筛选的已加载记录。合并行逐条展开，包含路径和原始详情。" />
+                <TextBlock Text="活动" Style="{StaticResource PageTitle}" />
+            </DockPanel>
+            <TextBlock x:Name="OfflineHint" Style="{StaticResource HintText}" Visibility="Collapsed"
+                       Text="服务未连接。可以继续搜索和导出上次加载的活动。" />
 
             <DockPanel Margin="0,12,0,0">
-                <Button x:Name="ClearButton" DockPanel.Dock="Right" Content="清空记录"
+                <Button x:Name="ClearButton" DockPanel.Dock="Right" Content="清空记录" IsEnabled="False"
                         Style="{StaticResource SubtleButton}" MinWidth="88"
                         Margin="8,0,0,0" Click="OnClear"
                         ToolTip="删除全部活动记录（不可恢复），不影响保护规则。" />
 
-                <Grid Width="220" DockPanel.Dock="Left" Margin="0,0,8,0">
+                <Grid Width="178" DockPanel.Dock="Left" Margin="0,0,8,0">
                     <TextBox x:Name="SearchBox" Padding="8,4,32,4" TextChanged="OnSearchChanged"
                              AutomationProperties.Name="搜索活动记录"
-                             ToolTip="按标题或详情搜索。" />
-                    <TextBlock x:Name="SearchPlaceholder" Text="搜索活动"
+                             PreviewKeyDown="OnSearchKey" ToolTip="搜索标题、详情、时间、规则名称或编号。空格分隔多个关键词，Esc 清空。" />
+                    <TextBlock x:Name="SearchPlaceholder" Text="搜索活动 (Ctrl+F)"
                                Margin="10,0,0,0" VerticalAlignment="Center"
                                Foreground="{DynamicResource TextMutedBrush}"
                                IsHitTestVisible="False" />
@@ -75,6 +81,8 @@
                                       Tag="all" Click="OnFilter" />
                         <ToggleButton x:Name="BlockedButton" Content="已拦截" Style="{StaticResource SegmentButton}"
                                       Tag="blocked" Click="OnFilter" />
+                        <ToggleButton x:Name="LoggedButton" Content="仅记录" Style="{StaticResource SegmentButton}"
+                                      Tag="logged" Click="OnFilter" />
                         <ToggleButton x:Name="FailedButton" Content="需要处理" Style="{StaticResource SegmentButton}"
                                       Tag="failed" Click="OnFilter" />
                     </StackPanel>
@@ -93,6 +101,8 @@
                        TextWrapping="Wrap" Visibility="Collapsed" />
 
             <Grid Grid.Row="0" Margin="0,0,0,2">
+                <TextBlock x:Name="ResultCount" Style="{StaticResource HintText}" Margin="0,4,172,6" VerticalAlignment="Center"
+                           AutomationProperties.LiveSetting="Polite" />
                 <Button x:Name="NewActivityButton" HorizontalAlignment="Right" VerticalAlignment="Center"
                         Style="{StaticResource SubtleButton}" MinHeight="26" Padding="10,2"
                         FontSize="{StaticResource FontSizeCaption}"
@@ -132,10 +142,8 @@
                                 </Border>
 
                                 <StackPanel Grid.Column="1" Margin="10,0,10,0">
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold"
-                                                   FontSize="{StaticResource FontSizeSection}" VerticalAlignment="Center" />
-                                        <Border x:Name="CountChip" Visibility="Collapsed"
+                                    <DockPanel>
+                                        <Border DockPanel.Dock="Right" x:Name="CountChip" Visibility="Collapsed"
                                                 Background="{DynamicResource SurfaceHoverBrush}"
                                                 CornerRadius="8" Padding="6,1" Margin="8,0,0,0"
                                                 VerticalAlignment="Center">
@@ -143,10 +151,12 @@
                                                        FontSize="{StaticResource FontSizeCaption}"
                                                        Foreground="{DynamicResource TextSecondaryBrush}" />
                                         </Border>
-                                    </StackPanel>
+                                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap"
+                                                   FontSize="{StaticResource FontSizeSection}" VerticalAlignment="Center" />
+                                    </DockPanel>
                                     <TextBlock Text="{Binding Detail}" FontSize="{StaticResource FontSizeCaption}" TextWrapping="Wrap"
                                                Foreground="{DynamicResource TextMutedBrush}" Margin="0,3,0,0" />
-                                    <Expander Header="详情" Margin="0,4,0,0"
+                                    <Expander IsExpanded="{Binding IsExpanded, Mode=TwoWay}" Header="详情" Margin="0,4,0,0"
                                               FontSize="{StaticResource FontSizeCaption}"
                                               AutomationProperties.Name="{Binding RuleName, StringFormat='查看详情：{0}'}">
                                         <Expander.Style>
@@ -165,9 +175,13 @@
                                 </StackPanel>
 
                                 <StackPanel Grid.Column="2" HorizontalAlignment="Right">
-                                    <TextBlock Text="{Binding TimeText}" FontSize="{StaticResource FontSizeCaption}"
+                                    <TextBlock Text="{Binding Time}" FontSize="{StaticResource FontSizeCaption}"
                                                Foreground="{DynamicResource TextMutedBrush}"
-                                               HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,2,0,0" />
+                                               HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,2,0,0">
+                                        <TextBlock.ToolTip>
+                                            <TextBlock Text="{Binding Utc, StringFormat='{}{0:yyyy-MM-dd HH:mm:ss} UTC'}" />
+                                        </TextBlock.ToolTip>
+                                    </TextBlock>
                                     <Button Content="编辑保护" Style="{StaticResource SubtleButton}"
                                             MinHeight="24" Padding="6,2" Margin="0,6,0,0"
                                             FontSize="{StaticResource FontSizeCaption}"

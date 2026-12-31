@@ -11,7 +11,7 @@
 
                 <StackPanel VerticalAlignment="Center">
                     <TextBlock Text="关于" Style="{StaticResource PageTitle}" />
-                    <TextBlock x:Name="VersionText" Style="{StaticResource HintText}" Margin="0,4,0,0" />
+                    <TextBlock x:Name="VersionText" Style="{StaticResource HintText}" Margin="0,4,8,0" TextWrapping="Wrap" />
                 </StackPanel>
 
                 <Border Grid.Column="1" Width="56" Height="56" CornerRadius="{StaticResource RadiusLarge}"
@@ -36,7 +36,7 @@
                     <TextBlock Text="杀毒软件提示" Style="{StaticResource SectionHeader}" />
                     <TextBlock TextWrapping="Wrap" FontSize="{StaticResource FontSizeBody}"
                                Foreground="{DynamicResource TextSecondaryBrush}"
-                               Text="本工具会监控并回写注册表，可能被杀毒软件误报。建议将 EverDefault.Service.exe、EverDefault.App.exe 及数据目录加入白名单。" />
+                               Text="本工具会监控并回写注册表。如安全软件发出警告，请先暂停操作，核对下载来源和告警详情，并保持系统防护开启。" />
                 </StackPanel>
             </Border>
 

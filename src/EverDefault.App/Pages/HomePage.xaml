@@ -383,7 +383,9 @@
                                 <Border x:Name="RowRoot" Background="Transparent" CornerRadius="{StaticResource RadiusMedium}"
                                         Padding="8,7" Margin="0,1" Cursor="Hand"
                                         ToolTip="点击查看这条活动的详情"
-                                        AutomationProperties.Name="查看活动详情"
+                                        AutomationProperties.Name="{Binding Title, StringFormat='查看活动详情：{0}'}"
+                                        Focusable="True" FocusVisualStyle="{StaticResource FocusVisual}"
+                                        KeyDown="OnRecentItemKey"
                                         MouseLeftButtonUp="OnRecentItemClick">
                                     <Grid>
                                         <Grid.ColumnDefinitions>

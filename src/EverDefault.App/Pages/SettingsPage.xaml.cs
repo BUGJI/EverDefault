@@ -11,7 +11,7 @@ using EverDefault.Ipc;
 
 namespace EverDefault.App
 {
-    public partial class SettingsPage : UserControl, IAppPage
+    public partial class SettingsPage : UserControl, IAppPage, INavigationGuard
     {
         private readonly IAppHost _host;
         private bool _loaded;
@@ -21,11 +21,14 @@ namespace EverDefault.App
         private bool _serviceRunning;
         private bool _dirty;
         private bool _suppressDirty;
-        private bool _saving;
+        private Task<bool> _saveInFlight = Task.FromResult(true);
+        private bool _clearing;
+        private int _modeReadVersion;
         private bool _modeBusy;
         private bool _closeBehaviorSync;
         private ServiceHostMode _hostMode;
         private AppSettings _current;
+        private AppSettings _formBaseline;
         private readonly DispatcherTimer _saveTimer = new DispatcherTimer
         {
             Interval = TimeSpan.FromMilliseconds(450)
@@ -38,6 +41,8 @@ namespace EverDefault.App
         {
             _host = host;
             InitializeComponent();
+            SetFormReady(false);
+            UpdateModeButtons();
 
             _saveTimer.Tick += async (s, e) =>
             {
@@ -56,9 +61,6 @@ namespace EverDefault.App
             };
             SyncCloseBehavior();
 
-            StartupBox.Checked += (s, e) => HideToTrayBox.IsEnabled = true;
-            StartupBox.Unchecked += (s, e) => HideToTrayBox.IsEnabled = false;
-
             MonitoringBox.Checked += OnSettingChanged;
             MonitoringBox.Unchecked += OnSettingChanged;
             StartupBox.Checked += OnSettingChanged;
@@ -67,6 +69,8 @@ namespace EverDefault.App
             HideToTrayBox.Unchecked += OnSettingChanged;
             NotificationsBox.Checked += OnSettingChanged;
             NotificationsBox.Unchecked += OnSettingChanged;
+            NotifyFailureBox.Checked += OnSettingChanged;
+            NotifyFailureBox.Unchecked += OnSettingChanged;
             AdvancedModeBox.Checked += OnSettingChanged;
             AdvancedModeBox.Unchecked += OnSettingChanged;
             CheckUpdatesBox.Checked += OnSettingChanged;
@@ -77,7 +81,6 @@ namespace EverDefault.App
             OsBox.SelectionChanged += OnSettingChanged;
             UserScopeBox.SelectionChanged += OnSettingChanged;
             RetentionBox.TextChanged += OnSettingChanged;
-            RetentionBox.TextChanged += OnRetentionChanged;
 
             CurrentVersionText.Text = "当前版本 " + UpdateChecker.CurrentVersion();
         }
@@ -89,7 +92,7 @@ namespace EverDefault.App
 
             // Reload when there is nothing pending so changes made elsewhere (for example
             // re-enabling protection from the home page) are reflected before the next save.
-            if (!_loaded || (!_dirty && !_saving))
+            if (!_loaded || (!_dirty && _saveInFlight.IsCompleted))
                 LoadAsync();
         }
 
@@ -122,17 +125,30 @@ namespace EverDefault.App
 
         public void ApplySnapshot(RefreshSnapshot snapshot)
         {
+            if (snapshot.NewSession && !_dirty && _saveInFlight.IsCompleted)
+            {
+                // Ignore a delayed read from the previous service instance.
+                _changeVersion++;
+                _loaded = false;
+                SetFormReady(false);
+            }
+
             _serviceRunning = snapshot.ServiceRunning;
             if (_serviceRunning && snapshot.Status != null)
                 _hostMode = snapshot.Status.HostMode;
 
             UpdateModeText();
 
-            ClearLogButton.IsEnabled = _serviceRunning;
+            ClearLogButton.IsEnabled = _serviceRunning && !_clearing;
+            ReloadButton.IsEnabled = _serviceRunning && !_loading && _saveInFlight.IsCompleted;
+            RetryButton.IsEnabled = _serviceRunning && !_loading && _saveInFlight.IsCompleted;
 
             if (!snapshot.ServiceRunning)
             {
-                Hint.Text = "后台服务未运行，暂时无法读取或保存设置。";
+                _saveTimer.Stop();
+                if (_dirty) _saveFailed = true;
+                Hint.Text = _dirty ? "服务已断开，保留了未保存的修改。连接后可点击「立即保存」。"
+                    : "后台服务未运行，暂时无法读取或保存设置。";
                 return;
             }
 
@@ -158,6 +174,7 @@ namespace EverDefault.App
                 return;
 
             _saveTimer.Stop();
+            _changeVersion++;
             var saved = _current ?? new AppSettings();
             ApplyToUi(saved);
             StatusText.Text = "已还原为上次保存的设置。";
@@ -184,9 +201,31 @@ namespace EverDefault.App
                 LogRetentionDays = source.LogRetentionDays,
                 TargetUserScope = source.TargetUserScope,
                 ServiceAuthorizedSids = source.ServiceAuthorizedSids == null
-                    ? new List<string>()
+                    ? null
                     : new List<string>(source.ServiceAuthorizedSids)
             };
+        }
+
+        // A wizard, tray command or another client may have changed the service settings
+        // since this form was shown. Only the controls actually edited here take precedence.
+        internal static AppSettings MergeEdits(AppSettings baseline, AppSettings edited, AppSettings latest)
+        {
+            if (baseline == null || edited == null || latest == null)
+                throw new InvalidDataException("无法读取完整的设置，未写入更改。");
+            var result = CopySettings(latest);
+            if (edited.MonitoringEnabled != baseline.MonitoringEnabled) result.MonitoringEnabled = edited.MonitoringEnabled;
+            if (edited.RunAtStartup != baseline.RunAtStartup) result.RunAtStartup = edited.RunAtStartup;
+            if (edited.HideToTrayOnStartup != baseline.HideToTrayOnStartup) result.HideToTrayOnStartup = edited.HideToTrayOnStartup;
+            if (edited.ShowNotifications != baseline.ShowNotifications) result.ShowNotifications = edited.ShowNotifications;
+            if (edited.NotifyOnFailure != baseline.NotifyOnFailure) result.NotifyOnFailure = edited.NotifyOnFailure;
+            if (edited.AdvancedMode != baseline.AdvancedMode) result.AdvancedMode = edited.AdvancedMode;
+            if (edited.Theme != baseline.Theme) result.Theme = edited.Theme;
+            if (edited.OsOverride != baseline.OsOverride) result.OsOverride = edited.OsOverride;
+            if (edited.LogRetentionDays != baseline.LogRetentionDays) result.LogRetentionDays = edited.LogRetentionDays;
+            if (edited.TargetUserScope != baseline.TargetUserScope) result.TargetUserScope = edited.TargetUserScope;
+            if (edited.CheckForUpdates != baseline.CheckForUpdates) result.CheckForUpdates = edited.CheckForUpdates;
+            if (edited.UpdateCheckInterval != baseline.UpdateCheckInterval) result.UpdateCheckInterval = edited.UpdateCheckInterval;
+            return result;
         }
 
         private void OnThemePreview(object sender, SelectionChangedEventArgs e)
@@ -200,20 +239,12 @@ namespace EverDefault.App
 
         private async Task RefreshModeSectionAsync(bool forceCheck = false)
         {
+            var version = ++_modeReadVersion;
             if (forceCheck || !_installedKnown)
             {
-                _installed = await Task.Run(() => ServiceControl.IsInstalled());
-                _installedKnown = true;
-            }
-
-            UpdateModeButtons();
-        }
-
-        private void RefreshModeSection(bool forceCheck = false)
-        {
-            if (forceCheck || !_installedKnown)
-            {
-                _installed = ServiceControl.IsInstalled();
+                var installed = await Task.Run(() => ServiceControl.IsInstalled());
+                if (version != _modeReadVersion) return;
+                _installed = installed;
                 _installedKnown = true;
             }
 
@@ -222,30 +253,31 @@ namespace EverDefault.App
 
         private void UpdateModeButtons()
         {
-            InstallServiceButton.IsEnabled = !_modeBusy && !_installed;
-            RestartServiceButton.IsEnabled = !_modeBusy;
-            UninstallServiceButton.IsEnabled = !_modeBusy && _installed;
+            var ready = _installedKnown && !_modeBusy;
+            InstallServiceButton.IsEnabled = ready && !_installed;
+            RestartServiceButton.IsEnabled = ready;
+            UninstallServiceButton.IsEnabled = ready && _installed;
             UpdateModeText();
         }
 
         private void OnSettingChanged(object sender, RoutedEventArgs e)
         {
+            if (!_suppressDirty) UpdateDependencies();
             MarkDirty();
         }
 
-        private void OnRetentionChanged(object sender, TextChangedEventArgs e)
+        private void UpdateDependencies()
         {
-            if (!_loaded)
-                return;
-            ValidateRetention();
+            HideToTrayBox.IsEnabled = StartupBox.IsEnabled && StartupBox.IsChecked == true;
+            NotifyFailureBox.IsEnabled = NotificationsBox.IsEnabled && NotificationsBox.IsChecked == true;
+            UpdateIntervalBox.IsEnabled = CheckUpdatesBox.IsEnabled && CheckUpdatesBox.IsChecked == true;
         }
 
-        private bool ValidateRetention()
+        private bool ValidateRetention(out int retention)
         {
-            int retention;
-            var valid = int.TryParse(RetentionBox.Text, out retention) && retention > 0;
+            var valid = DesktopPageTools.TryRetention(RetentionBox.Text, DateTime.UtcNow, out retention);
             _invalidRetention = !valid;
-            RetentionError.Text = valid ? string.Empty : "日志保留天数必须是大于 0 的整数。";
+            RetentionError.Text = valid ? string.Empty : "请输入正整数，保留期不能超过可用的日期范围。";
             RetentionError.Visibility = valid ? Visibility.Collapsed : Visibility.Visible;
             if (valid)
                 RetentionBox.ClearValue(Control.BorderBrushProperty);
@@ -262,7 +294,7 @@ namespace EverDefault.App
             _dirty = true;
             _changeVersion++;
 
-            if (!ValidateRetention())
+            if (!ValidateRetention(out _))
             {
                 _saveTimer.Stop();
                 StatusText.Text = "请先修正标红的设置项，修正后会自动保存。";
@@ -272,7 +304,8 @@ namespace EverDefault.App
             if (!_serviceRunning)
             {
                 _saveTimer.Stop();
-                StatusText.Text = "后台服务未运行，修改暂时无法保存。";
+                _saveFailed = true;
+                StatusText.Text = "后台服务未运行，连接后点击「立即保存」重试。";
                 return;
             }
 
@@ -397,14 +430,14 @@ namespace EverDefault.App
         /// <summary>Re-checks installed state now and once more shortly after (the script runs async).</summary>
         private void ScheduleModeRefresh()
         {
-            RefreshModeSection(forceCheck: true);
+            _ = RefreshModeSectionAsync(forceCheck: true);
 
             var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
             timer.Tick += (sender, args) =>
             {
                 timer.Stop();
                 _modeBusy = false;
-                RefreshModeSection(forceCheck: true);
+                _ = RefreshModeSectionAsync(forceCheck: true);
                 _host.Refresh();
             };
             timer.Start();
@@ -422,11 +455,20 @@ namespace EverDefault.App
             timer.Start();
         }
 
+        private void SetFormReady(bool ready)
+        {
+            foreach (var field in new Control[] { MonitoringBox, StartupBox, NotificationsBox,
+                ThemeBox, AdvancedModeBox, CheckUpdatesBox, RetentionBox, OsBox, UserScopeBox })
+                field.IsEnabled = ready;
+            UpdateDependencies();
+        }
+
         private async void LoadAsync()
         {
-            if (_loading)
+            if (_loading || !_saveInFlight.IsCompleted)
                 return;
 
+            ReloadButton.IsEnabled = RetryButton.IsEnabled = false;
             _loading = true;
             var versionAtStart = _changeVersion;
             IpcResponse response;
@@ -434,24 +476,33 @@ namespace EverDefault.App
             {
                 response = await _host.SendAsync(IpcProtocol.CommandGetSettings);
             }
+            catch (Exception ex)
+            {
+                if (_changeVersion == versionAtStart)
+                    StatusText.Text = "无法读取设置。" + ex.Message;
+                return;
+            }
             finally
             {
                 _loading = false;
+                ReloadButton.IsEnabled = RetryButton.IsEnabled = _serviceRunning && _saveInFlight.IsCompleted;
             }
 
-            if (_dirty && _changeVersion != versionAtStart)
+            if (_changeVersion != versionAtStart || !_saveInFlight.IsCompleted)
                 return; // The user edited a field while the reload was in flight; keep their edits.
 
-            if (!response.Success)
+            if (response?.Success != true)
             {
-                StatusText.Text = "服务未运行，无法读取设置：" + response.Error;
+                StatusText.Text = "无法读取设置：" + (response?.Error ?? "未收到后台响应。");
                 return;
             }
 
             AppSettings settings;
             try
             {
-                settings = PipeJson.Deserialize<AppSettings>(response.Payload) ?? new AppSettings();
+                settings = PipeJson.Deserialize<AppSettings>(response.Payload);
+                if (settings == null)
+                    throw new InvalidDataException("后台返回了空设置。");
             }
             catch (Exception ex)
             {
@@ -459,6 +510,7 @@ namespace EverDefault.App
                 return;
             }
 
+            SetFormReady(true);
             ApplyToUi(settings);
 
             _loaded = true;
@@ -473,12 +525,13 @@ namespace EverDefault.App
             _suppressDirty = true;
             try
             {
-                _current = settings;
+                // The host can pass its own copy to the first-run wizard, which edits it in place.
+                _formBaseline = _current = CopySettings(settings);
                 MonitoringBox.IsChecked = settings.MonitoringEnabled;
                 StartupBox.IsChecked = settings.RunAtStartup;
                 HideToTrayBox.IsChecked = settings.HideToTrayOnStartup;
-                HideToTrayBox.IsEnabled = settings.RunAtStartup;
                 NotificationsBox.IsChecked = settings.ShowNotifications;
+                NotifyFailureBox.IsChecked = settings.NotifyOnFailure;
                 AdvancedModeBox.IsChecked = settings.AdvancedMode;
                 ThemeBox.SelectedValue = settings.Theme;
                 OsBox.SelectedValue = settings.OsOverride;
@@ -494,38 +547,60 @@ namespace EverDefault.App
 
             _dirty = false;
             _saveFailed = false;
-            ValidateRetention();
+            UpdateDependencies();
+            ValidateRetention(out _);
         }
 
         public async Task<bool> SaveNowAsync()
         {
-            _saveTimer.Stop();
-            if (!_loaded || !_serviceRunning)
-                return false;
-            if (!_dirty)
-                return true;
-            return await SaveAsync();
+            while (_dirty || !_saveInFlight.IsCompleted)
+            {
+                _saveTimer.Stop();
+                if (!await SaveAsync()) return false;
+            }
+            return true;
         }
 
-        private async Task<bool> SaveAsync()
+        private Task<bool> SaveAsync()
         {
-            if (_saving)
-                return false;
+            if (!_saveInFlight.IsCompleted) return _saveInFlight;
+            if (!_dirty) return Task.FromResult(true);
+            _saveInFlight = SaveOnceAsync();
+            return _saveInFlight;
+        }
 
-            int retention;
-            if (!ValidateRetention()
-                || !int.TryParse(RetentionBox.Text, out retention) || retention <= 0)
+        private async Task<bool> SaveOnceAsync()
+        {
+            if (!_loaded || !_host.ServiceRunning)
             {
-                StatusText.Text = "请先修正标红的设置项，修正后会自动保存。";
-                RetentionBox.Focus();
+                _saveFailed = true;
+                StatusText.Text = "服务未连接，修改尚未保存。";
                 return false;
             }
 
-            var settings = CopySettings(_current);
+            int retention;
+            if (!ValidateRetention(out retention))
+            {
+                StatusText.Text = "请先修正标红的设置项，修正后会自动保存。";
+                if (IsVisible) RetentionBox.Focus();
+                return false;
+            }
+
+            if (!(ThemeBox.SelectedValue is ThemeMode) || !(OsBox.SelectedValue is OsFamily)
+                || !(UserScopeBox.SelectedValue is UserScopeMode) || !(UpdateIntervalBox.SelectedValue is UpdateInterval))
+            {
+                _saveFailed = true;
+                StatusText.Text = "请检查主题、系统、用户范围和更新频率选项。";
+                return false;
+            }
+
+            var baseline = _formBaseline;
+            var settings = CopySettings(baseline);
             settings.MonitoringEnabled = MonitoringBox.IsChecked == true;
             settings.RunAtStartup = StartupBox.IsChecked == true;
             settings.HideToTrayOnStartup = HideToTrayBox.IsChecked == true;
             settings.ShowNotifications = NotificationsBox.IsChecked == true;
+            settings.NotifyOnFailure = NotifyFailureBox.IsChecked == true;
             settings.AdvancedMode = AdvancedModeBox.IsChecked == true;
             settings.Theme = (ThemeMode)ThemeBox.SelectedValue;
             settings.OsOverride = (OsFamily)OsBox.SelectedValue;
@@ -535,42 +610,59 @@ namespace EverDefault.App
             settings.UpdateCheckInterval = (UpdateInterval)UpdateIntervalBox.SelectedValue;
 
             var version = _changeVersion;
-            _saving = true;
+            ReloadButton.IsEnabled = RetryButton.IsEnabled = false;
             StatusText.Text = "正在保存…";
             IpcResponse response;
+            AppSettings merged;
             try
             {
-                response = await _host.SendAsync(IpcProtocol.CommandSaveSettings, settings);
+                var latest = await _host.SendAsync(IpcProtocol.CommandGetSettings);
+                if (_changeVersion != version || !_dirty)
+                    return true; // Debounced edits or SaveNowAsync will submit the newer form.
+                if (latest?.Success != true)
+                    throw new InvalidDataException(latest?.Error ?? "无法获取最新设置。");
+                merged = MergeEdits(baseline, settings, PipeJson.Deserialize<AppSettings>(latest.Payload));
+                response = await _host.SendAsync(IpcProtocol.CommandSaveSettings, merged);
+            }
+            catch (Exception ex)
+            {
+                _saveFailed = true;
+                StatusText.Text = "保存失败，修改已保留。" + ex.Message;
+                return false;
             }
             finally
             {
-                _saving = false;
+                ReloadButton.IsEnabled = RetryButton.IsEnabled = _serviceRunning && !_loading;
+                // A newer edit can arrive even when this request fails.
+                if (_dirty && _changeVersion != version && !_invalidRetention && _serviceRunning)
+                {
+                    _saveTimer.Stop();
+                    _saveTimer.Start();
+                }
             }
 
-            if (!response.Success)
+            if (response?.Success != true)
             {
                 _saveFailed = true;
-                StatusText.Text = "保存失败：" + response.Error + "（修改尚未保存，下次改动时会重试）";
+                StatusText.Text = "保存失败：" + (response?.Error ?? "未收到后台响应。") + "（修改尚未保存，下次改动时会重试）";
                 return false;
             }
 
             _saveFailed = false;
-            _current = settings;
-            _host.ApplyUserSettings(settings);
-            _host.Refresh();
-
-            if (_changeVersion == version)
+            if (_changeVersion == version || !_dirty)
             {
-                _dirty = false;
-                StatusText.Text = "设置已自动保存。";
+                ApplyToUi(merged);
+                _host.ApplyUserSettings(merged);
+                StatusText.Text = "设置已保存。";
             }
             else
             {
-                // A newer change arrived while the request was in flight; queue one more save.
-                _saveTimer.Stop();
-                _saveTimer.Start();
+                // The next edit is relative to the submitted controls, while discarding it
+                // must restore the actual state the service acknowledged, including its edits.
+                _formBaseline = settings;
+                _current = merged;
             }
-
+            _host.Refresh();
             return true;
         }
 
@@ -582,10 +674,26 @@ namespace EverDefault.App
             _host.ShowOnboarding();
         }
 
+        private async void OnSaveNow(object sender, RoutedEventArgs e)
+        {
+            await SaveNowAsync();
+        }
+
         private void OnReload(object sender, RoutedEventArgs e)
         {
+            if (_loading || !_saveInFlight.IsCompleted) return;
+            // A modal confirmation still pumps dispatcher ticks.
+            var pending = _saveTimer.IsEnabled;
+            _saveTimer.Stop();
             if (_dirty && !_host.Confirm("放弃当前未保存的修改并重新载入？", "放弃修改", true))
+            {
+                if (pending && _dirty && _serviceRunning && !_invalidRetention)
+                    _saveTimer.Start();
                 return;
+            }
+            // Ctrl+S and the exit guard can run while GetSettings is pending. Neither
+            // should save the changes the user has just explicitly discarded.
+            if (_dirty) DiscardUnsavedChanges();
             LoadAsync();
         }
 
@@ -655,13 +763,21 @@ namespace EverDefault.App
                     "清空记录", true))
                 return;
 
-            var response = await _host.SendAsync(IpcProtocol.CommandClearLog);
-            StatusText.Text = response.Success
-                ? "已清空活动记录。"
-                : "清空失败：" + response.Error;
-
-            if (response.Success)
-                _host.Refresh();
+            if (_clearing || !_serviceRunning) return;
+            _clearing = true;
+            ClearLogButton.IsEnabled = false;
+            try
+            {
+                var response = await _host.SendAsync(IpcProtocol.CommandClearLog);
+                StatusText.Text = response.Success ? "已清空活动记录。" : "清空失败。" + response.Error;
+                if (response.Success) _host.Refresh();
+            }
+            catch (Exception ex) { StatusText.Text = "无法确认清空结果，请刷新。" + ex.Message; }
+            finally
+            {
+                _clearing = false;
+                ClearLogButton.IsEnabled = _serviceRunning;
+            }
         }
     }
 }

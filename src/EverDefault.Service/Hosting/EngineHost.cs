@@ -50,6 +50,8 @@ namespace EverDefault.Service.Hosting
         private int _sessionGeneration;
         private bool _monitoringStopped;
         private bool _retryReload;
+        private AppSettings _appliedSettings;
+        private ServiceHostMode _appliedHostMode;
         private DateTime _startedUtc;
         private int _logGeneration;
         private int _logRetentionRevision;
@@ -228,6 +230,10 @@ namespace EverDefault.Service.Hosting
                 // A trace subscriber may have stopped or superseded this reload.
                 if (_disposed || _monitoringStopped || !ReferenceEquals(snapshot, _catalog.Current)) return;
                 _scheduler.Configure(scheduled);
+                // Load returns a detached snapshot. Remember only a fully published plan:
+                // a persisted setting can be newer than the running handlers after a failure.
+                _appliedSettings = settings;
+                _appliedHostMode = HostMode;
                 _retryReload = false;
                 if (scope.IsSystem && scope.Sids.Count == 0)
                     RaiseTrace("user scope: no interactive target for " + settings.TargetUserScope);
@@ -513,9 +519,36 @@ namespace EverDefault.Service.Hosting
 
         public void SaveSettings(AppSettings settings, AppSettings expected = null)
         {
+            lock (_reloadSync)
+            {
+                if (CanKeepPlan(settings, expected))
+                {
+                    // Still run the writer's optimistic check and ownership rules.
+                    _settingsWriter.Save(settings, expected);
+                    return;
+                }
+            }
+
             _settingsWriter.Save(settings, expected);
             MaintainLog(_settings.Load());
             Reload();
+        }
+
+        private bool CanKeepPlan(AppSettings next, AppSettings expected)
+        {
+            if (next == null || _appliedSettings == null || _disposed || _monitoringStopped ||
+                _retryReload || _appliedHostMode != HostMode)
+                return false;
+
+            // SettingsWriter preserves the live pause deadline and, for conditional
+            // saves, the access list from the version it verifies before writing.
+            var authorized = (expected ?? next).ServiceAuthorizedSids;
+            return next.MonitoringEnabled == _appliedSettings.MonitoringEnabled &&
+                   next.OsOverride == _appliedSettings.OsOverride &&
+                   next.TargetUserScope == _appliedSettings.TargetUserScope &&
+                   next.LogRetentionDays == _appliedSettings.LogRetentionDays &&
+                   (_appliedSettings.ServiceAuthorizedSids ?? Enumerable.Empty<string>())
+                   .SequenceEqual(authorized ?? Enumerable.Empty<string>(), StringComparer.Ordinal);
         }
 
         public void SetMonitoring(bool enabled)

@@ -119,6 +119,8 @@ namespace EverDefault.App
 
         public long Id { get; set; }
 
+        public DateTime Utc { get; set; }
+
         public bool IsHighlighted
         {
             get { return _isHighlighted; }
@@ -129,7 +131,12 @@ namespace EverDefault.App
 
         public string Time { get; set; }
 
-        public string TimeText { get; set; }
+        private string _timeText;
+        public string TimeText
+        {
+            get { return _timeText; }
+            set { Set(ref _timeText, value); }
+        }
 
         public string Title { get; set; }
 
@@ -209,7 +216,7 @@ namespace EverDefault.App
             if (entries == null)
                 return list;
 
-            foreach (var entry in entries.OrderByDescending(e => e.Utc))
+            foreach (var entry in entries.Where(e => e != null).OrderByDescending(e => e.Utc).ThenByDescending(e => e.Id))
                 list.Add(BuildItem(entry, rules));
 
             return list;
@@ -234,6 +241,7 @@ namespace EverDefault.App
             var item = new ActivityItem
             {
                 Id = entry.Id,
+                Utc = entry.Utc,
                 RuleId = entry.RuleId,
                 Time = entry.Utc.ToLocalTime().ToString("MM-dd HH:mm:ss"),
                 TimeText = Relative(entry.Utc),
@@ -404,12 +412,14 @@ namespace EverDefault.App
                 : "此电脑";
         }
 
-        private static string Relative(DateTime utc)
+        internal static string Relative(DateTime utc)
         {
             var local = utc.ToLocalTime();
             var now = DateTime.Now;
             var span = now - local;
 
+            if (span.TotalMinutes < -1 || local.Year != now.Year)
+                return local.ToString("yyyy-MM-dd HH:mm");
             if (span.TotalSeconds < 60)
                 return "刚刚";
             if (span.TotalMinutes < 60)

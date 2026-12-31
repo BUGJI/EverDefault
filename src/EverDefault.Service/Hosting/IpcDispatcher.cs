@@ -49,7 +49,8 @@ namespace EverDefault.Service.Hosting
                         return IpcResponse.Ok(PipeJson.Serialize(_host.GetStatus()));
 
                     case IpcProtocol.CommandGetRules:
-                        return IpcResponse.Ok(RuleCodec.SerializeObject(_host.GetRules()));
+                        var list = PipeJson.Deserialize<RuleListQuery>(request.Payload);
+                        return IpcResponse.Ok(RuleCodec.SerializeObject(_host.GetRules(list?.PreviewConflicts == true)));
 
                     case IpcProtocol.CommandChangeRules:
                         return _host.ChangeRules(RuleChange.Parse(request.Payload));
@@ -85,7 +86,8 @@ namespace EverDefault.Service.Hosting
                         return IpcResponse.Ok();
 
                     case IpcProtocol.CommandGetConflicts:
-                        return IpcResponse.Ok(PipeJson.Serialize(_host.GetConflicts()));
+                        var page = PipeJson.Deserialize<ConflictPageQuery>(request.Payload);
+                        return IpcResponse.Ok(PipeJson.Serialize(_host.GetConflicts(page)));
 
                     case IpcProtocol.CommandGetSettings:
                         return IpcResponse.Ok(PipeJson.Serialize(_host.GetSettings()));

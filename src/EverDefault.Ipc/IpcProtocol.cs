@@ -6,6 +6,7 @@ namespace EverDefault.Ipc
     /// <summary>Pipe name and command names shared by the service and the tray.</summary>
     public static class IpcProtocol
     {
+        public const int MaxFrameBytes = 16 * 1024 * 1024;
         public const string PipeName = "EverDefault.Service.v1";
 
         public const string CommandPing = "ping";

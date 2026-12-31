@@ -156,7 +156,7 @@ namespace EverDefault.Ipc
                             response = IpcResponse.Fail(ex.Message);
                         }
 
-                        PipeFraming.Write(client, PipeFraming.Serialize(response));
+                        PipeFraming.Write(client, PipeFraming.SerializeResponse(response));
                     }
                 }
             }

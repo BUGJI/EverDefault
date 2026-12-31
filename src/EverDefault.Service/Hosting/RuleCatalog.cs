@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using EverDefault.Core.Engine;
 using EverDefault.Core.Model;
 using EverDefault.Core.Os;
+using EverDefault.Ipc;
 
 namespace EverDefault.Service.Hosting
 {
@@ -124,10 +125,56 @@ namespace EverDefault.Service.Hosting
 
         internal List<RuleBase> CopyRules() => RuleClone.CloneAll(_rules);
 
-        internal List<string> ConflictMessages()
+        // The desktop uses all affected IDs, not one formatted string per pair.
+        // Bound the preview before allocating strings, even for very long rule names.
+        internal RuleListResult RuleList(DateTime startedUtc, int revision, bool previewConflicts)
         {
-            var messages = new List<string>(_reports.Count);
-            foreach (var report in _reports) messages.Add(report.ToString());
+            var result = new RuleListResult
+            {
+                RulesRevision = revision, StartedUtc = startedUtc, Rules = CopyRules(),
+                ConflictCount = _reports.Count, ConflictingRuleIds = new List<Guid>(_conflictingView)
+            };
+            // Older desktop versions use Conflicts.Count as the exact pair count.
+            if (!previewConflicts)
+            {
+                result.Conflicts = ConflictMessages();
+                return result;
+            }
+
+            int remaining = 64 * 1024;
+            for (int i = 0; i < Math.Min(_reports.Count, ConflictPageQuery.PageSize); i++)
+            {
+                var report = _reports[i];
+                long length = MessageLength(report);
+                if (length > remaining) break;
+                result.Conflicts.Add(report.ToString());
+                remaining -= (int)length;
+            }
+            return result;
+        }
+
+        // Separators in ConflictReport.ToString are " <-> " and ": ".
+        private static long MessageLength(ConflictReport report) =>
+            7L + (report.First == null ? 1 : report.First.Name?.Length ?? 0)
+               + (report.Second == null ? 1 : report.Second.Name?.Length ?? 0)
+               + (report.Description?.Length ?? 0);
+
+        internal List<string> ConflictMessages(int offset = 0, int limit = int.MaxValue)
+        {
+            if (offset < 0 || offset > _reports.Count || limit < 1)
+                throw new ArgumentOutOfRangeException(nameof(offset));
+            int count = Math.Min(limit, _reports.Count - offset);
+            // UTF-16 length is a lower bound on UTF-8 bytes. Avoid constructing
+            // a huge list for legacy callers if even that cannot fit in a frame.
+            long length = 0;
+            for (int i = 0; i < count; i++)
+            {
+                length += MessageLength(_reports[offset + i]);
+                if (length > IpcProtocol.MaxFrameBytes)
+                    throw new InvalidOperationException("冲突明细过多，请升级客户端或使用分页查询。");
+            }
+            var messages = new List<string>(count);
+            for (int i = 0; i < count; i++) messages.Add(_reports[offset + i].ToString());
             return messages;
         }
 
@@ -192,6 +239,18 @@ namespace EverDefault.Service.Hosting
                 revision = _revision;
                 return _snapshot;
             }
+        }
+
+        internal List<string> ReadConflicts(ConflictPageQuery page, DateTime startedUtc)
+        {
+            var snapshot = Read(out int revision);
+            if (page == null) return snapshot.ConflictMessages(); // existing unpaged callers
+            if (page.StartedUtc.Kind != DateTimeKind.Utc || page.StartedUtc != startedUtc ||
+                page.RulesRevision != revision)
+                throw new InvalidOperationException(RuleChange.ConflictMessage);
+            if (page.Limit < 1 || page.Limit > ConflictPageQuery.PageSize || page.Offset < 0)
+                throw new ArgumentOutOfRangeException(nameof(page));
+            return snapshot.ConflictMessages(page.Offset, page.Limit);
         }
 
         public RuleCatalogSnapshot Current

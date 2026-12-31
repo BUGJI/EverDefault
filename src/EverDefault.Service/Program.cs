@@ -194,7 +194,7 @@ namespace EverDefault.Service
             var response = client.Send(IpcProtocol.CommandChangeRules, RuleChange.Save(new[] { rule }, null));
             Console.WriteLine("saveRule success=" + response.Success + " error=" + (response.Error ?? "-"));
 
-            var list = client.Send(IpcProtocol.CommandGetRules);
+            var list = client.Send(IpcProtocol.CommandGetRules, RuleListQuery.Summary);
             Console.WriteLine("getRules success=" + list.Success);
             Console.WriteLine(list.Payload);
 

@@ -84,7 +84,7 @@ namespace EverDefault.App
 
         private async Task<RuleListResult> ReadAsync()
         {
-            var response = await _host.SendAsync(IpcProtocol.CommandGetRules);
+            var response = await _host.SendAsync(IpcProtocol.CommandGetRules, RuleListQuery.Summary);
             if (response?.Success != true || string.IsNullOrWhiteSpace(response.Payload))
                 throw new InvalidDataException(response?.Error ?? "未收到规则列表。");
             return await Task.Run(() =>

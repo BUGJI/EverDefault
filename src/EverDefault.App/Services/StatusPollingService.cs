@@ -47,7 +47,8 @@ namespace EverDefault.App.Services
             // A failed first poll of a new service must not pin the old revision.
             if (changed)
             {
-                var result = Read(_send(IpcProtocol.CommandGetRules, null), RuleCodec.DeserializeObject<RuleListResult>);
+                var result = Read(_send(IpcProtocol.CommandGetRules, RuleListQuery.Summary),
+                    RuleCodec.DeserializeObject<RuleListResult>);
                 if (result?.Rules == null || result.Rules.Any(rule => rule == null) ||
                     (result.StartedUtc != default(DateTime) && result.StartedUtc != status.StartedUtc) ||
                     (result.RulesRevision != 0 && result.RulesRevision != status.RulesRevision) ||

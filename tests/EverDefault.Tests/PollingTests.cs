@@ -37,6 +37,7 @@ namespace EverDefault.Tests
                 case IpcProtocol.CommandGetStatus:
                     return IpcResponse.Ok(PipeJson.Serialize(_status));
                 case IpcProtocol.CommandGetRules:
+                    Assert.True(Assert.IsType<RuleListQuery>(request).PreviewConflicts);
                     _reads++;
                     if (_rulesOffline) return IpcResponse.Fail("offline");
                     return IpcResponse.Ok(RuleCodec.SerializeObject(new RuleListResult

@@ -1,5 +1,23 @@
 # 后台规则与日志复测
 
+## 规则列表和冲突明细
+
+`getRules` 的 `Rules` 和 `ConflictingRuleIds` 仍保留所有规则和受影响的 ID。界面可用这些 ID 定位冲突的规则。
+`ConflictCount` 是冲突报告总数。同一条规则可能参与多对冲突。
+新版桌面端发出 `RuleListQuery.Summary`（`PreviewConflicts = true`）时，
+`Conflicts` 按报告生成顺序返回前 128 项以内的文字预览，预览内容总计最多 65,536 个 UTF-16 代码单元。
+无参数的旧版请求仍取完整说明，避免把预览条数误当成冲突总数。超出上限时需升级客户端和后台。
+旧后台没有 `ConflictCount` 字段，其 `Conflicts` 已包含全部报告。
+
+需要完整报告的客户端可先使用预览，再调用 `getConflicts` 读取余下的字符串数组。
+将本次 `getRules` 返回的 `StartedUtc` 和 `RulesRevision` 原样放入 `ConflictPageQuery`，
+令 `Offset` 等于已取得的报告数，`Limit` 取 1 到 128。按返回的实际条数推进，直到达到 `ConflictCount`。
+后台重启或规则版本变化时，丢弃旧页并重新请求规则列表，避免拼接不同版本的报告。
+无参数的 `getConflicts` 仍请求完整数组，超过消息上限时可改用分页。
+
+单条命名管道消息仍限 16 MiB，计入外层 JSON 转义和 UTF-8 编码。
+只有冲突说明分页，规则本身仍在同一份快照中传输。若规则正文已超过这个上限，后台会明确返回错误。
+
 ## 运行方法
 
 在 Windows 上使用项目需要的 .NET SDK 和 .NET Framework 4.8。从仓库根目录运行以下命令。

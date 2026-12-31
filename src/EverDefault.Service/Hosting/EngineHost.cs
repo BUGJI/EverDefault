@@ -375,10 +375,10 @@ namespace EverDefault.Service.Hosting
             };
         }
 
-        public RuleListResult GetRules()
+        public RuleListResult GetRules(bool previewConflicts = false)
         {
             var snapshot = _catalog.Read(out var revision);
-            return snapshot.RuleList(_startedUtc, revision);
+            return snapshot.RuleList(_startedUtc, revision, previewConflicts);
         }
 
         internal List<string> GetConflicts(ConflictPageQuery page) => _catalog.ReadConflicts(page, _startedUtc);

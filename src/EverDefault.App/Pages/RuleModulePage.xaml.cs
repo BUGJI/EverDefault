@@ -391,7 +391,7 @@ namespace EverDefault.App
             var creating = Editor.NewDraft;
             if (creating != null)
             {
-                Func<Task<IpcResponse>> read = () => _host.SendAsync(IpcProtocol.CommandGetRules);
+                Func<Task<IpcResponse>> read = () => _host.SendAsync(IpcProtocol.CommandGetRules, RuleListQuery.Summary);
                 var saved = await creating.PrepareSaveAsync(rule, read);
                 if (Editor.DraftVersion != version || !_serviceRunning) return;
                 if (saved != null)

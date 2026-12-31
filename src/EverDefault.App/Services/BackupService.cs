@@ -61,7 +61,7 @@ namespace EverDefault.App.Services
         // the file picker, writes the document and validates it.
         private async Task<List<RuleBase>> ReadExportRulesAsync()
         {
-            var response = await _host.SendAsync(IpcProtocol.CommandGetRules);
+            var response = await _host.SendAsync(IpcProtocol.CommandGetRules, RuleListQuery.Summary);
             if (response?.Success != true)
             {
                 _host.ShowInfo("未能读取规则。\n" + response?.Error);

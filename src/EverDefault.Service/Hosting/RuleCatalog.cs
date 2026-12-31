@@ -127,13 +127,20 @@ namespace EverDefault.Service.Hosting
 
         // The desktop uses all affected IDs, not one formatted string per pair.
         // Bound the preview before allocating strings, even for very long rule names.
-        internal RuleListResult RuleList(DateTime startedUtc, int revision)
+        internal RuleListResult RuleList(DateTime startedUtc, int revision, bool previewConflicts)
         {
             var result = new RuleListResult
             {
                 RulesRevision = revision, StartedUtc = startedUtc, Rules = CopyRules(),
                 ConflictCount = _reports.Count, ConflictingRuleIds = new List<Guid>(_conflictingView)
             };
+            // Older desktop versions use Conflicts.Count as the exact pair count.
+            if (!previewConflicts)
+            {
+                result.Conflicts = ConflictMessages();
+                return result;
+            }
+
             int remaining = 64 * 1024;
             for (int i = 0; i < Math.Min(_reports.Count, ConflictPageQuery.PageSize); i++)
             {
@@ -164,7 +171,7 @@ namespace EverDefault.Service.Hosting
             {
                 length += MessageLength(_reports[offset + i]);
                 if (length > IpcProtocol.MaxFrameBytes)
-                    throw new InvalidOperationException("冲突明细过多，请使用分页查询。");
+                    throw new InvalidOperationException("冲突明细过多，请升级客户端或使用分页查询。");
             }
             var messages = new List<string>(count);
             for (int i = 0; i < count; i++) messages.Add(_reports[offset + i].ToString());

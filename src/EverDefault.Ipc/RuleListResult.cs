@@ -4,6 +4,12 @@ using EverDefault.Core.Model;
 
 namespace EverDefault.Ipc
 {
+    public sealed class RuleListQuery
+    {
+        public bool PreviewConflicts { get; set; }
+        public static RuleListQuery Summary => new RuleListQuery { PreviewConflicts = true };
+    }
+
     /// <summary>Wire result of a getRules request.</summary>
     public sealed class RuleListResult
     {
@@ -13,7 +19,7 @@ namespace EverDefault.Ipc
 
         public List<RuleBase> Rules { get; set; } = new List<RuleBase>();
 
-        /// <summary>Total pairs. Conflicts is a preview, ConflictingRuleIds remains complete.</summary>
+        /// <summary>Total pairs. Preview requests still include all ConflictingRuleIds.</summary>
         public int ConflictCount { get; set; }
 
         public List<string> Conflicts { get; set; } = new List<string>();

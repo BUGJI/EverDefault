@@ -34,7 +34,7 @@ namespace EverDefault.Tests
             const int count = 490;
             var catalog = Dense(count, 48);
             var snapshot = catalog.Read(out var revision);
-            var result = snapshot.RuleList(Started, revision);
+            var result = snapshot.RuleList(Started, revision, true);
             Assert.Equal(count * (count - 1) / 2, result.ConflictCount);
             Assert.Equal(ConflictPageQuery.PageSize, result.Conflicts.Count);
             // The names and description alone exceed the frame limit, before escaping.
@@ -62,7 +62,7 @@ namespace EverDefault.Tests
         {
             var catalog = Dense(30);
             var snapshot = catalog.Read(out var revision);
-            var result = snapshot.RuleList(Started, revision);
+            var result = snapshot.RuleList(Started, revision, true);
             var all = catalog.ReadConflicts(null, Started);
             var query = new ConflictPageQuery { StartedUtc = Started, RulesRevision = revision, Limit = 53 };
             var list = result.Conflicts.ToList();
@@ -85,10 +85,25 @@ namespace EverDefault.Tests
         }
 
         [Fact]
+        public void LegacyRuleListsStillExposeTheTrueMessageCount()
+        {
+            var catalog = Dense(26);
+            var snapshot = catalog.Read(out var revision);
+            var legacy = snapshot.RuleList(Started, revision, false);
+            Assert.True(legacy.ConflictCount > ConflictPageQuery.PageSize);
+            Assert.Equal(legacy.ConflictCount, legacy.Conflicts.Count);
+            var wire = PipeJson.Deserialize<RuleListQuery>(PipeJson.Serialize(RuleListQuery.Summary));
+            var preview = snapshot.RuleList(Started, revision, wire.PreviewConflicts);
+            Assert.Equal(ConflictPageQuery.PageSize, preview.Conflicts.Count);
+            Assert.Equal(legacy.ConflictCount, preview.ConflictCount);
+            Assert.Equal(legacy.ConflictingRuleIds, preview.ConflictingRuleIds);
+        }
+
+        [Fact]
         public void LargeNamesAndInvalidRequestsCannotExpandThePreviewOrPage()
         {
             var catalog = Dense(2, 33000);
-            var result = catalog.Read(out var revision).RuleList(Started, revision);
+            var result = catalog.Read(out var revision).RuleList(Started, revision, true);
             Assert.Equal(1, result.ConflictCount);
             Assert.Empty(result.Conflicts);
             Assert.Equal(2, result.ConflictingRuleIds.Count);
@@ -107,12 +122,12 @@ namespace EverDefault.Tests
         public void SmallCatalogRetainsTheExistingListAndDoesNotExposeMutableState()
         {
             var catalog = Dense(3);
-            var result = catalog.Read(out var revision).RuleList(Started, revision);
+            var result = catalog.Read(out var revision).RuleList(Started, revision, true);
             Assert.Equal(catalog.ReadConflicts(null, Started), result.Conflicts);
             result.Conflicts.Clear();
             result.Rules.Clear();
             result.ConflictingRuleIds.Clear();
-            var same = catalog.Current.RuleList(Started, revision);
+            var same = catalog.Current.RuleList(Started, revision, true);
             Assert.Equal(3, same.Conflicts.Count);
             Assert.Equal(3, same.Rules.Count);
             Assert.Equal(3, same.ConflictingRuleIds.Count);

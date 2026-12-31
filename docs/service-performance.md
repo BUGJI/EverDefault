@@ -4,7 +4,9 @@
 
 `getRules` 的 `Rules` 和 `ConflictingRuleIds` 仍保留所有规则和受影响的 ID。界面可用这些 ID 定位冲突的规则。
 `ConflictCount` 是冲突报告总数。同一条规则可能参与多对冲突。
+新版桌面端发出 `RuleListQuery.Summary`（`PreviewConflicts = true`）时，
 `Conflicts` 按报告生成顺序返回前 128 项以内的文字预览，预览内容总计最多 65,536 个 UTF-16 代码单元。
+无参数的旧版请求仍取完整说明，避免把预览条数误当成冲突总数。超出上限时需升级客户端和后台。
 旧后台没有 `ConflictCount` 字段，其 `Conflicts` 已包含全部报告。
 
 需要完整报告的客户端可先使用预览，再调用 `getConflicts` 读取余下的字符串数组。

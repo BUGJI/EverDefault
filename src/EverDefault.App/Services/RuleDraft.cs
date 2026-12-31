@@ -1,11 +1,58 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
 using EverDefault.Core.Model;
 using EverDefault.Ipc;
+using Newtonsoft.Json.Linq;
 
 namespace EverDefault.App
 {
+    // A timeout can leave the save committed. Reuse the same identity for the
+    // lifetime of the draft and check for that exact rule before a retry.
+    internal sealed class NewRuleDraft
+    {
+        private readonly Guid _id = Guid.NewGuid();
+        private bool _submitted;
+
+        internal async Task<RuleBase> PrepareSaveAsync(RuleBase candidate, Func<Task<IpcResponse>> readRules)
+        {
+            candidate.Id = _id;
+            if (!_submitted)
+            {
+                _submitted = true;
+                return null;
+            }
+
+            var response = await readRules();
+            if (response?.Success != true || string.IsNullOrWhiteSpace(response.Payload))
+                throw new InvalidDataException("无法核对上一次保存结果，草稿已保留。" + response?.Error);
+            var snapshot = RuleCodec.DeserializeObject<RuleListResult>(response.Payload);
+            // RuleListResult initializes Rules to an empty list, even when the
+            // reply omitted the property. Only an explicit array proves absence.
+            if (snapshot?.Rules == null || snapshot.Rules.Any(rule => rule == null) ||
+                (snapshot.Rules.Count == 0 &&
+                 !(JObject.Parse(response.Payload).GetValue("Rules", StringComparison.OrdinalIgnoreCase) is JArray)))
+                throw new InvalidDataException("后台规则列表不完整，草稿已保留。");
+            return snapshot.Rules.SingleOrDefault(rule => rule.Id == _id);
+        }
+    }
+
     internal static class RuleDraft
     {
+        // A confirmation dialog pumps dispatcher events. The original row can
+        // have been replaced, filtered out or removed by the time it closes.
+        internal static RuleRow FindRow(IEnumerable<RuleRow> rows, Guid? id)
+        {
+            return id.HasValue ? rows?.FirstOrDefault(row => row.Rule.Id == id.Value) : null;
+        }
+
+        internal static bool StillCurrent(RuleBase expected, RuleBase latest, bool connected)
+        {
+            return connected && (expected == null ? latest == null : SameContent(expected, latest));
+        }
+
         // Basic mode may split one selection into several rules with fresh defaults.
         // Never let that turn a disabled or log-only draft into enabled rules.
         internal static string BasicSaveError(bool editingExisting, bool hasAdvancedEdits, int count)

@@ -85,6 +85,16 @@ namespace EverDefault.DesktopSmoke
                 ((Button)page.FindName("ExportButton")).IsEnabled, "offline controls");
             page.ApplySnapshot(Online());
             Check(list.Items.Count == 0, "empty new session replaces cached history");
+            page.SetFilter("all");
+            snapshot.NewSession = false;
+            page.ApplySnapshot(snapshot);
+            var trimmed = Online();
+            trimmed.NewSession = false;
+            trimmed.Status.LogRetentionRevision = 1;
+            trimmed.LogUnavailable = true;
+            page.ApplySnapshot(trimmed);
+            Check(list.Items.Count == 0 && !((Button)page.FindName("ExportButton")).IsEnabled,
+                "retention invalidates export while the next page is unavailable");
         }
 
         private static void TestSettings(Host host)
@@ -105,6 +115,13 @@ namespace EverDefault.DesktopSmoke
             alerts.IsChecked = false;
             Check(!((CheckBox)page.FindName("NotifyFailureBox")).IsEnabled, "failure alert dependency");
             Check(page.SaveNowAsync().GetAwaiter().GetResult(), "save before closing");
+            host.BeforeSave = () => host.Settings.MonitoringEnabled = false;
+            days.Text = "60";
+            Check(!page.SaveNowAsync().GetAwaiter().GetResult() && page.HasUnsavedChanges
+                && days.Text == "60" && host.Settings.LogRetentionDays == 42, "conflict keeps form edits");
+            Check(page.SaveNowAsync().GetAwaiter().GetResult() && !page.HasUnsavedChanges
+                && host.Settings.LogRetentionDays == 60 && !host.Settings.MonitoringEnabled,
+                "retry merges external changes");
         }
 
         private static void TestPalette()
@@ -148,6 +165,7 @@ namespace EverDefault.DesktopSmoke
         {
             public AppSettings Settings = new AppSettings { LogRetentionDays = 30, ShowNotifications = true };
             public int Writes;
+            public Action BeforeSave;
             public bool ServiceRunning => true;
             public bool CloseToTray { get; set; }
             public Task<IpcResponse> SendAsync(string command, object payload = null)
@@ -155,7 +173,12 @@ namespace EverDefault.DesktopSmoke
                 if (command == IpcProtocol.CommandGetSettings)
                     return Task.FromResult(IpcResponse.Ok(PipeJson.Serialize(Settings)));
                 if (command != IpcProtocol.CommandSaveSettings) throw new InvalidOperationException(command);
-                Settings = (AppSettings)payload;
+                BeforeSave?.Invoke();
+                BeforeSave = null;
+                var next = SettingsWrite.Parse(PipeJson.Serialize(payload), out var expected);
+                if (expected == null || !SettingsWrite.Matches(expected, Settings))
+                    return Task.FromResult(IpcResponse.Fail(SettingsWrite.ConflictMessage));
+                Settings = next;
                 Writes++;
                 return Task.FromResult(IpcResponse.Ok());
             }

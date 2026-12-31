@@ -128,8 +128,7 @@ namespace EverDefault.App
                     }
                 }
 
-                if (_selectedId.HasValue)
-                    RulesList.SelectedItem = _viewRows.FirstOrDefault(r => r.Rule.Id == _selectedId.Value);
+                RulesList.SelectedItem = RuleDraft.FindRow(_viewRows, _selectedId);
             }
             finally
             {
@@ -176,10 +175,23 @@ namespace EverDefault.App
 
         private RuleRow CurrentRule()
         {
-            if (!_selectedId.HasValue)
-                return null;
+            return RuleDraft.FindRow(_allRows, _selectedId);
+        }
 
-            return _allRows.FirstOrDefault(r => r.Rule.Id == _selectedId.Value);
+        private void SyncSelection()
+        {
+            _suppressSelection = true;
+            try { RulesList.SelectedItem = RuleDraft.FindRow(_viewRows, _selectedId); }
+            finally { _suppressSelection = false; }
+            UpdateButtons();
+        }
+
+        private bool CheckTarget(RuleBase expected)
+        {
+            if (RuleDraft.StillCurrent(expected, CurrentRule()?.Rule, _serviceRunning))
+                return true;
+            _host.ShowWarning("连接或规则在确认期间发生变化，本次操作已取消。请核对后重试。");
+            return false;
         }
 
         private void UpdateButtons()
@@ -272,20 +284,21 @@ namespace EverDefault.App
                 return;
             }
 
-            if (!ConfirmDiscard("切换到其他规则"))
+            var requestedId = row.Rule.Id;
+            var accepted = ConfirmDiscard("切换到其他规则");
+            var latest = accepted ? RuleDraft.FindRow(_viewRows, requestedId) : null;
+            if (latest == null)
             {
-                _suppressSelection = true;
-                RulesList.SelectedItem = _selectedId.HasValue
-                    ? _viewRows.FirstOrDefault(r => r.Rule.Id == _selectedId.Value)
-                    : null;
-                _suppressSelection = false;
+                SyncSelection();
+                if (accepted)
+                    _host.ShowWarning("目标规则已删除或不再符合筛选条件。当前编辑内容已保留。");
                 return;
             }
 
-            _selectedId = row.Rule.Id;
+            _selectedId = requestedId;
             _externalChange = false;
-            Editor.LoadRule(row.Rule);
-            UpdateButtons();
+            Editor.LoadRule(latest.Rule);
+            SyncSelection();
         }
 
         private void OnNew(object sender, RoutedEventArgs e)
@@ -318,12 +331,13 @@ namespace EverDefault.App
                 return;
             }
 
+            var target = current.Rule;
             if (!_host.Confirm("删除规则「" + current.Name + "」？删除后不再保护它的目标。" +
                     (Editor.IsDirty ? "\n当前未保存的修改也会丢失。" : ""),
-                    "删除规则", true))
+                    "删除规则", true) || !CheckTarget(target))
                 return;
 
-            var response = await _host.SendAsync(IpcProtocol.CommandDeleteRule, current.Rule.Id.ToString());
+            var response = await _host.SendAsync(IpcProtocol.CommandDeleteRule, target.Id.ToString());
             if (!response.Success)
             {
                 _host.ShowWarning("未能确认规则已删除。\n" + response.Error);
@@ -347,15 +361,17 @@ namespace EverDefault.App
                 return;
             }
 
+            var target = current.Rule;
             if (Editor.IsDirty && !_host.Confirm(
                 "有未保存的修改。是否继续执行上次保存的版本？", "执行已保存版本", false))
                 return;
-            if (RuleApply.IsDestructive(current.Rule) && !_host.Confirm(
+            if (RuleApply.IsDestructive(target) && !_host.Confirm(
                 "执行规则「" + current.Name + "」可能移除匹配的注册表项。是否继续？", "立即执行", true))
                 return;
+            if (!CheckTarget(target)) return;
 
             var response = await _host.SendAsync(
-                IpcProtocol.CommandRunRule, current.Rule.Id.ToString());
+                IpcProtocol.CommandRunRule, target.Id.ToString());
             if (!response.Success)
             {
                 _host.ShowWarning("执行失败：" + response.Error);
@@ -376,10 +392,13 @@ namespace EverDefault.App
 
         private async Task EditorSaveAsync()
         {
-            if (_externalChange && !_host.Confirm(
-                "后台已更新或删除此规则。保存会覆盖最新内容或重新创建规则，是否继续？",
-                "仍然保存", true))
-                return;
+            if (_externalChange)
+            {
+                var target = CurrentRule()?.Rule;
+                if (!_host.Confirm("后台已更新或删除此规则。保存会覆盖最新内容或重新创建规则，是否继续？",
+                    "仍然保存", true) || !CheckTarget(target))
+                    return;
+            }
             string error;
             var rule = Editor.BuildRule(out error);
             if (rule == null)
@@ -388,11 +407,47 @@ namespace EverDefault.App
                 return;
             }
 
+            var version = Editor.DraftVersion;
+            var creating = Editor.NewDraft;
+            if (creating != null)
+            {
+                Func<Task<IpcResponse>> read = () => _host.SendAsync(IpcProtocol.CommandGetRules);
+                var saved = await creating.PrepareSaveAsync(rule, read);
+                if (Editor.DraftVersion != version || !_serviceRunning) return;
+                if (saved != null)
+                {
+                    if (RuleDraft.SameContent(saved, rule))
+                    {
+                        _selectedId = saved.Id;
+                        Editor.AcceptSaved(saved);
+                        Editor.ShowStatus("已核实上次保存成功，未重复提交。执行结果请查看活动记录。");
+                        SyncSelection();
+                        _host.Refresh();
+                        return;
+                    }
+                    if (!_host.Confirm("上次保存的规则已存在，内容与当前草稿不同。是否用当前草稿覆盖？",
+                        "覆盖规则", true)) return;
+                    var latest = await creating.PrepareSaveAsync(rule, read);
+                    if (Editor.DraftVersion != version) return;
+                    if (!RuleDraft.StillCurrent(saved, latest, _serviceRunning))
+                    {
+                        Editor.ShowError("规则再次发生变化。未覆盖，请重新核对。");
+                        return;
+                    }
+                }
+            }
+
             var outcome = await RuleApply.SaveAndRunAsync(
                 _host, new[] { rule }, showMessages: false);
+            if (Editor.DraftVersion != version)
+            {
+                _host.Refresh();
+                return;
+            }
             if (!outcome.Saved)
             {
                 Editor.ShowError("未能确认规则已保存，请核对规则列表。\n" + outcome.Error);
+                _host.Refresh();
                 return;
             }
 
@@ -400,8 +455,8 @@ namespace EverDefault.App
             Editor.AcceptSaved(rule);
             ShowSaveOutcome(outcome);
             _selectedId = rule.Id;
+            SyncSelection();
             _host.Refresh();
-            UpdateButtons();
         }
 
         private void ShowSaveOutcome(SaveApplyOutcome outcome)
@@ -455,7 +510,7 @@ namespace EverDefault.App
             {
                 Owner = Window.GetWindow(this)
             };
-            if (window.ShowDialog() != true)
+            if (window.ShowDialog() != true || !CheckTarget(primary))
                 return;
 
             var updated = new DefaultAppRule
@@ -566,8 +621,8 @@ namespace EverDefault.App
             _externalChange = false;
             _selectedId = rule.Id;
             Editor.LoadRule(rule);
+            SyncSelection();
             _host.Refresh();
-            UpdateButtons();
         }
 
         private void OnSearchChanged(object sender, TextChangedEventArgs e)

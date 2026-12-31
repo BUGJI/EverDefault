@@ -23,6 +23,7 @@ namespace EverDefault.App
         private string _filter = "all";
         private int _pendingCount;
         private int _logGeneration;
+        private int _logRetentionRevision;
         private bool _clearing;
         private bool _exporting;
         private List<ActivityItem> _visible = new List<ActivityItem>();
@@ -52,9 +53,11 @@ namespace EverDefault.App
         public void ApplySnapshot(RefreshSnapshot snapshot)
         {
             if (snapshot.NewSession || snapshot.LogReset ||
-                (snapshot.Status != null && snapshot.Status.LogGeneration != _logGeneration))
+                (snapshot.Status != null && (snapshot.Status.LogGeneration != _logGeneration ||
+                                            snapshot.Status.LogRetentionRevision != _logRetentionRevision)))
             {
                 _logGeneration = snapshot.Status?.LogGeneration ?? 0;
+                _logRetentionRevision = snapshot.Status?.LogRetentionRevision ?? 0;
                 _lastRules = null;
                 _rules = new Dictionary<Guid, RuleBase>();
                 _items = new List<ActivityItem>();
@@ -341,7 +344,9 @@ namespace EverDefault.App
 
             var window = new RuleEditorWindow(_host, rule.Module, rule)
             {
-                Owner = Window.GetWindow(this)
+                Owner = Window.GetWindow(this),
+                ExistingStillCurrent = () => RuleDraft.StillCurrent(rule,
+                    RuleDraft.FindRow(_lastRules, rule.Id)?.Rule, _host.ServiceRunning)
             };
 
             if (window.ShowDialog() != true || window.Rules == null || window.Rules.Count == 0)

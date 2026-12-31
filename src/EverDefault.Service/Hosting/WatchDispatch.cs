@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using EverDefault.Core.Model;
@@ -9,25 +10,32 @@ namespace EverDefault.Service.Hosting
 {
     /// <summary>
     /// One rebuild's managed notification queue. The callback receives a rule and a
-    /// handler, not a target, so all targets of the same pair share the first 500 ms
+    /// handler, not a target, so all targets of the same pair share a bounded quiet
     /// window. No worker is occupied while the window is open.
     /// </summary>
     internal sealed class WatchDispatch : IDisposable
     {
-        private const int WindowMilliseconds = 500;
+        internal const int InitialDelay = 70;
+        internal const int QuietPeriod = 50;
+        internal const int MinimumInterval = 160;
+        internal const int MaximumWait = 240;
+        internal const int FixedDelay = 500;
+        private static readonly Stopwatch Clock = Stopwatch.StartNew();
         private readonly object _sync = new object();
         private readonly Dictionary<Key, Group> _groups = new Dictionary<Key, Group>();
         private readonly Action<RuleBase, IRuleModuleHandler> _changed;
         private readonly Action<string> _trace;
         private readonly Func<int, Action, IDisposable> _schedule;
+        private readonly Func<long> _milliseconds;
         private volatile bool _disposed;
 
         internal WatchDispatch(Action<RuleBase, IRuleModuleHandler> changed, Action<string> trace,
-            Func<int, Action, IDisposable> schedule = null)
+            Func<int, Action, IDisposable> schedule = null, Func<long> milliseconds = null)
         {
             _changed = changed;
             _trace = trace;
             _schedule = schedule ?? ScheduleTimer;
+            _milliseconds = milliseconds ?? (() => Clock.ElapsedMilliseconds);
         }
 
         internal Action For(RuleBase rule, IRuleModuleHandler handler)
@@ -49,6 +57,13 @@ namespace EverDefault.Service.Hosting
         private Group CreateGroup(Key key)
         {
             var group = new Group();
+            // Only ordinary single-value checks have a measured short settling time.
+            // Multi-step shell changes and destructive actions keep the original window.
+            if (key.Rule is CustomRegistryRule custom)
+            {
+                var action = CustomRegistryHandler.EffectiveAction(custom);
+                group.Adaptive = action == RuleAction.Restore || action == RuleAction.LogOnly;
+            }
             group.Signal = () => Signal(key, group);
             return group;
         }
@@ -60,22 +75,36 @@ namespace EverDefault.Service.Hosting
 
         private void Signal(Key key, Group group)
         {
+            if (_disposed) return;
+            var now = _milliseconds();
             Window window;
+            int delay;
             lock (_sync)
             {
-                if (_disposed || group.Pending != null || group.Ready) return;
-                window = group.Pending = new Window();
+                if (_disposed) return;
+                var existing = group.Pending ?? group.Deferred;
+                if (existing != null)
+                {
+                    // Extend only the in-memory deadline. A hot source cannot
+                    // create a timer per signal or postpone a group indefinitely.
+                    existing.Due = Math.Min(existing.Limit, Math.Max(existing.Due, now + QuietPeriod));
+                    return;
+                }
+                var due = group.Adaptive ? Math.Max(now + InitialDelay, group.NextAllowed) : now + FixedDelay;
+                window = group.Pending = new Window(due, group.Adaptive ? now + MaximumWait : due);
+                delay = (int)(due - now);
             }
-            Schedule(key, group, window);
+            Schedule(key, group, window, delay);
         }
 
         // Keep the capturing timer callback off the duplicate-notification path.
-        private void Schedule(Key key, Group group, Window window)
+        private void Schedule(Key key, Group group, Window window, int delay)
         {
+            if (_disposed) return;
             IDisposable timer;
             try
             {
-                timer = _schedule(WindowMilliseconds, () => Elapsed(key, group, window));
+                timer = _schedule(delay, () => Elapsed(key, group, window));
                 if (timer == null) throw new InvalidOperationException("No timer was created.");
             }
             catch (Exception ex) when (!(ex is OutOfMemoryException))
@@ -100,17 +129,35 @@ namespace EverDefault.Service.Hosting
 
         private void Elapsed(Key key, Group group, Window window)
         {
-            bool run;
+            if (_disposed) return;
+            var now = _milliseconds();
+            Window next = null;
+            int delay = 0;
+            bool run = false;
             lock (_sync)
             {
                 if (_disposed || group.Pending != window) return;
                 group.Pending = null;
-                run = !group.Running;
-                if (run) group.Running = true;
-                else group.Ready = true;
+                if (now < window.Due)
+                {
+                    // The timer fired early or a more recent signal moved the deadline.
+                    // Give its replacement a new identity so a late second tick is harmless.
+                    next = group.Pending = new Window(window.Due, window.Limit);
+                    delay = (int)(window.Due - now);
+                }
+                else if (group.Running)
+                {
+                    group.Deferred = new Window(window.Due, window.Limit);
+                }
+                else
+                {
+                    run = group.Running = true;
+                    group.NextAllowed = now + MinimumInterval;
+                }
             }
 
             Release(window.Timer);
+            if (next != null) Schedule(key, group, next, delay);
             if (!run) return;
 
             // If the next window expires during a slow callback, deliver it once
@@ -120,15 +167,29 @@ namespace EverDefault.Service.Hosting
                 try { _changed?.Invoke(key.Rule, key.Handler); }
                 catch (Exception ex) when (!(ex is OutOfMemoryException)) { Trace("callback", ex); }
 
+                now = _milliseconds();
                 lock (_sync)
                 {
-                    if (!group.Ready)
+                    next = group.Deferred;
+                    if (next == null)
                     {
                         group.Running = false;
                         return;
                     }
-                    group.Ready = false;
+                    group.Deferred = null;
+                    if (now >= next.Due)
+                    {
+                        group.NextAllowed = now + MinimumInterval;
+                        continue;
+                    }
+                    // Another change arrived after the timer expired but before
+                    // the previous handler finished. Honor its remaining quiet time.
+                    group.Running = false;
+                    group.Pending = next;
+                    delay = (int)(next.Due - now);
                 }
+                Schedule(key, group, next, delay);
+                return;
             }
         }
 
@@ -159,7 +220,7 @@ namespace EverDefault.Service.Hosting
                 {
                     if (group.Pending?.Timer != null) timers.Add(group.Pending.Timer);
                     group.Pending = null;
-                    group.Ready = false;
+                    group.Deferred = null;
                 }
                 _groups.Clear();
             }
@@ -168,15 +229,25 @@ namespace EverDefault.Service.Hosting
 
         private sealed class Window
         {
+            internal Window(long due, long limit)
+            {
+                Due = due;
+                Limit = limit;
+            }
+
+            internal long Due;
+            internal readonly long Limit;
             internal IDisposable Timer;
         }
 
         private sealed class Group
         {
+            internal bool Adaptive;
             internal Action Signal;
             internal Window Pending;
+            internal Window Deferred;
             internal bool Running;
-            internal bool Ready;
+            internal long NextAllowed;
         }
 
         // Separate snapshots of the same ID can have different settings. Neither

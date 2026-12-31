@@ -138,6 +138,8 @@ namespace EverDefault.App
         private Dictionary<string, string> _appProgIdMap =
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private AppInfo _scannedApp;
+        private DefaultAppRule _loadedApp;
+        private int _selectionVersion;
         private bool _initialized;
 
         public BasicConfigView()
@@ -162,6 +164,8 @@ namespace EverDefault.App
             };
 
             AppBox.ItemsSource = _apps;
+            AppBox.SelectionChanged += OnAppInputChanged;
+            AppBox.AddHandler(TextBox.TextChangedEvent, new TextChangedEventHandler(OnAppInputChanged), true);
             _ = LoadApplicationsAsync();
 
             _initialized = true;
@@ -178,26 +182,16 @@ namespace EverDefault.App
                     return;
 
                 var text = AppBox.Text;
-                var selected = AppBox.SelectedItem as AppInfo;
+                var selected = SelectedApp();
 
                 _apps.Clear();
                 foreach (var app in apps)
                     _apps.Add(app);
 
-                if (!string.IsNullOrWhiteSpace(text))
-                    AppBox.Text = text;
-
                 if (selected != null)
-                {
-                    AppBox.SelectedItem = _apps.FirstOrDefault(
-                        a => string.Equals(a.ExePath, selected.ExePath, StringComparison.OrdinalIgnoreCase));
-                }
-                else if (_scannedApp != null)
-                {
-                    AppBox.SelectedItem = _apps.FirstOrDefault(
-                        a => string.Equals(a.DisplayName, _scannedApp.DisplayName,
-                            StringComparison.CurrentCultureIgnoreCase));
-                }
+                    SelectApp(selected);
+                else if (!string.IsNullOrWhiteSpace(text))
+                    AppBox.Text = text;
             }
             catch (Exception)
             {
@@ -228,17 +222,26 @@ namespace EverDefault.App
             if (!_initialized)
                 return;
 
+            _selectionVersion++;
             ExistingHint.Visibility = Visibility.Collapsed;
 
             var app = rule as DefaultAppRule;
             if (app != null)
             {
+                _loadedApp = app;
+                HttpCheck.IsChecked = MailtoCheck.IsChecked = false;
+                if (AppTargetDraft.NeedsAdvanced(app))
+                {
+                    AppSection.Visibility = Visibility.Collapsed;
+                    ExistingHintText.Text = "已保留草稿中的协议和指定程序。基础配置只能读取当前默认程序，请在高级配置中编辑。";
+                    ExistingHint.Visibility = Visibility.Visible;
+                    return;
+                }
+                AppSection.Visibility = Visibility.Visible;
                 // Switching back from the advanced editor replaces the entire selection.
                 foreach (var option in _extensionOptions)
                     option.IsSelected = false;
-                var hasProtocols = app.Protocols != null && app.Protocols.Count > 0;
-                CurrentDefaultRadio.IsChecked = hasProtocols;
-                SpecificAppRadio.IsChecked = !hasProtocols;
+                SpecificAppRadio.IsChecked = true;
 
                 _appProgIdMap = app.ProgIdMap != null
                     ? new Dictionary<string, string>(app.ProgIdMap, StringComparer.OrdinalIgnoreCase)
@@ -257,13 +260,6 @@ namespace EverDefault.App
                     SelectExtension(ext, true);
                 }
 
-                SelectProtocol("http", (app.Protocols ?? new List<string>()).Any(
-                    p => string.Equals(DefaultAppRule.NormalizeProtocol(p), "http", StringComparison.OrdinalIgnoreCase)));
-                SelectProtocol("https", (app.Protocols ?? new List<string>()).Any(
-                    p => string.Equals(DefaultAppRule.NormalizeProtocol(p), "https", StringComparison.OrdinalIgnoreCase)));
-                SelectProtocol("mailto", (app.Protocols ?? new List<string>()).Any(
-                    p => string.Equals(DefaultAppRule.NormalizeProtocol(p), "mailto", StringComparison.OrdinalIgnoreCase)));
-
                 _scannedApp = new AppInfo
                 {
                     DisplayName = string.IsNullOrWhiteSpace(app.AppName)
@@ -272,14 +268,7 @@ namespace EverDefault.App
                     ExePath = app.AppPath
                 };
 
-                if (_scannedApp != null)
-                {
-                    AppBox.Text = _scannedApp.DisplayName;
-                    var match = _apps.FirstOrDefault(a => string.Equals(
-                        a.DisplayName, _scannedApp.DisplayName, StringComparison.OrdinalIgnoreCase));
-                    if (match != null)
-                        AppBox.SelectedItem = match;
-                }
+                SelectApp(_scannedApp);
 
                 AppStatusText.Text = "已载入现有保护。修改后保存即可。";
                 RefreshExtensionList();
@@ -347,6 +336,12 @@ namespace EverDefault.App
                     return null;
                 }
 
+                if (!AppTargetDraft.CoversSelection(current, extensions, protocols))
+                {
+                    error = "部分勾选项没有可读取的默认程序。请核对选择或在高级配置中指定程序。";
+                    return null;
+                }
+
                 foreach (var rule in current)
                     ApplyDefaults(rule);
 
@@ -365,6 +360,14 @@ namespace EverDefault.App
                 error = "“指定一个程序”模式暂不支持链接类型；请改选“保护当前默认程序”，或到高级配置填写。";
                 return null;
             }
+
+            if (!ScanAppButton.IsEnabled || (_scannedApp != null && !AppTargetDraft.SameApp(_scannedApp, app)))
+            {
+                error = "请先完成所选应用的扫描，避免使用其他程序的打开方式。";
+                return null;
+            }
+            var unchanged = AppTargetDraft.UnchangedFiles(_loadedApp, extensions);
+            if (unchanged != null) return new List<RuleBase> { unchanged };
 
             var supported = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var missing = new List<string>();
@@ -514,8 +517,8 @@ namespace EverDefault.App
                 return;
 
             AppBox.Items.Refresh();
-            AppBox.SelectedItem = app;
-            AppBox.Text = app.DisplayName;
+            SelectApp(app);
+            _loadedApp = null;
             _scannedApp = null;
             _appProgIdMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             AppStatusText.Text = "已选择：" + app.ExePath + "，点“扫描支持的格式”。";
@@ -532,12 +535,15 @@ namespace EverDefault.App
             }
 
             ScanAppButton.IsEnabled = false;
+            var version = _selectionVersion;
             AppStatusText.Text = "正在扫描 " + (app.ExeName ?? app.DisplayName) + " ...";
 
             try
             {
                 var groups = await AppScanner.ScanAsync(app);
+                if (!AppTargetDraft.ScanMatches(app, version, SelectedApp(), _selectionVersion)) return;
                 _appProgIdMap = AppFormats.FlattenByExtension(groups);
+                _loadedApp = null;
                 _scannedApp = app;
                 var fallbackProgId = AppFormats.ResolveApplicationProgId(app.ExeName, app.ExePath);
                 if (_appProgIdMap.Count == 0)
@@ -556,7 +562,7 @@ namespace EverDefault.App
             }
             catch (Exception ex)
             {
-                AppStatusText.Text = "扫描失败：" + ex.Message;
+                if (version == _selectionVersion) AppStatusText.Text = "扫描失败：" + ex.Message;
             }
             finally
             {
@@ -567,20 +573,28 @@ namespace EverDefault.App
             UpdatePreviews();
         }
 
-        private AppInfo SelectedApp()
+        private void OnAppInputChanged(object sender, RoutedEventArgs e)
         {
-            var app = AppBox.SelectedItem as AppInfo;
-            if (app != null)
-                return app;
-
-            var text = (AppBox.Text ?? string.Empty).Trim();
-            if (text.Length == 0)
-                return _scannedApp;
-
-            return _apps.FirstOrDefault(a => string.Equals(
-                       a.DisplayName, text, StringComparison.CurrentCultureIgnoreCase))
-                   ?? _scannedApp;
+            _selectionVersion++;
+            if (!_initialized) return;
+            AppStatusText.Text = "已更改程序选择，可重新扫描支持的格式。";
+            UpdatePreviews();
         }
+
+        private void SelectApp(AppInfo app)
+        {
+            var match = _apps.FirstOrDefault(a => AppTargetDraft.SameApp(app, a));
+            if (match == null)
+            {
+                match = app;
+                _apps.Add(match);
+            }
+            AppBox.Text = match.DisplayName;
+            AppBox.SelectedItem = match;
+        }
+
+        private AppInfo SelectedApp() =>
+            AppTargetDraft.Selection(_apps, AppBox.SelectedItem as AppInfo, AppBox.Text);
 
         private void OnSearchChanged(object sender, TextChangedEventArgs e)
         {
@@ -849,7 +863,7 @@ namespace EverDefault.App
 
         private void UpdatePreviewsNow()
         {
-            if (!_initialized)
+            if (!_initialized || ExistingHint.Visibility == Visibility.Visible)
                 return;
 
             if (_module == RuleModule.DefaultApp)
@@ -890,6 +904,11 @@ namespace EverDefault.App
                 else
                 {
                     var app = SelectedApp();
+                    if (_scannedApp != null && !AppTargetDraft.SameApp(_scannedApp, app))
+                    {
+                        Preview.ShowMessage("\uE8B7", "程序选择已变更", "请重新扫描所选应用支持的格式。", string.Empty);
+                        return;
+                    }
                     var fallbackProgId = app == null
                         ? null
                         : AppFormats.ResolveApplicationProgId(app.ExeName, app.ExePath);
@@ -995,20 +1014,6 @@ namespace EverDefault.App
             }
 
             option.IsSelected = selected;
-        }
-
-        private void SelectProtocol(string protocol, bool selected)
-        {
-            if (string.Equals(protocol, "http", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(protocol, "https", StringComparison.OrdinalIgnoreCase))
-            {
-                if (selected)
-                    HttpCheck.IsChecked = true;
-                return;
-            }
-
-            if (string.Equals(protocol, "mailto", StringComparison.OrdinalIgnoreCase))
-                MailtoCheck.IsChecked = selected;
         }
     }
 }

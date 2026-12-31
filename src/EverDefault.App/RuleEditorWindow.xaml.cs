@@ -94,7 +94,9 @@ namespace EverDefault.App
                         return;
                     }
 
-                    ErrorText.Text = string.Empty;
+                    ErrorText.Text = rules == null && _draft is DefaultAppRule app && !AppTargetDraft.NeedsAdvanced(app)
+                        ? "基础配置未应用，已保留原草稿。" + error
+                        : string.Empty;
                     if (rules != null && rules.Count == 1)
                         _draft = rules[0];
 
@@ -103,6 +105,13 @@ namespace EverDefault.App
                 }
                 else
                 {
+                    // A visit to Advanced without edits must not turn a basic selection
+                    // into a different set of targets or re-read the current defaults.
+                    if (!Advanced.IsDirty && _draft is DefaultAppRule)
+                    {
+                        ErrorText.Text = string.Empty;
+                        return;
+                    }
                     string error;
                     var rule = Advanced.BuildRule(out error);
                     if (rule == null && Advanced.IsDirty)
@@ -154,6 +163,9 @@ namespace EverDefault.App
             else
             {
                 var rule = Advanced.BuildRule(out error);
+                // Keep validation, but don't rewrite an untouched rule through UI fields.
+                if (rule != null && !Advanced.IsDirty && _draft is DefaultAppRule)
+                    rule = RuleClone.Clone(_draft);
                 rules = rule == null ? null : new List<RuleBase> { rule };
             }
 

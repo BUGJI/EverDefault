@@ -49,9 +49,10 @@ namespace EverDefault.App
 
                 var copy = RuleClone.Clone(latest);
                 copy.Enabled = false;
-                var payload = RuleCodec.Serialize(copy);
                 submitted = true;
-                var response = await _host.SendAsync(IpcProtocol.CommandSaveRule, payload);
+                // A different client can resolve the pair even without changing this rule.
+                var response = await ConditionalRules.SaveAsync(
+                    _host, new[] { copy }, new[] { row.Rule }, requireConflict: true, canSubmit: () => !Closed);
                 if (Closed) return null;
                 if (response?.Success != true)
                     throw new InvalidDataException(response?.Error ?? "未收到保存结果。");

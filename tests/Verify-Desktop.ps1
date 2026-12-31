@@ -19,6 +19,7 @@ try {
         'RuleCatalogImmutabilityTests',
         'ServiceExecutionTests',
         'ServiceSchedulingTests',
+        'ServiceRuleChangeTests',
         'ServiceWatchDispatchTests',
         'RuleConflictDetectorTests',
         'PipeFramingTests',

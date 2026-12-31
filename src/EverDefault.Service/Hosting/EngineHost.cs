@@ -37,6 +37,7 @@ namespace EverDefault.Service.Hosting
         private readonly RuleExecutionService _execution;
         private readonly NameSpaceOperations _nameSpaces;
         private readonly object _reloadSync = new object();
+        private readonly RuleChangeWriter _ruleChanges;
         private volatile IpcAuthorizationPolicy _authorization =
             new IpcAuthorizationPolicy(ServiceHostMode.User, null);
 
@@ -104,6 +105,7 @@ namespace EverDefault.Service.Hosting
                 () => _userScope,
                 new NameSpaceBackupStore(),
                 RaiseTrace);
+            _ruleChanges = new RuleChangeWriter(_reloadSync, _catalog, Reload, () => _disposed);
         }
 
         public void Start()
@@ -340,6 +342,10 @@ namespace EverDefault.Service.Hosting
 
         internal List<string> GetConflicts() => _catalog.Current.ConflictMessages();
 
+        internal IpcResponse ChangeRules(RuleChange change) =>
+            _ruleChanges.Apply(change, _startedUtc, SaveRules, DeleteRules,
+                _execution.RunRulesNow, _execution.RunAllNow);
+
         public void SaveRule(RuleBase rule)
         {
             SaveRules(new[] { rule });
@@ -353,7 +359,7 @@ namespace EverDefault.Service.Hosting
             if (list.Count == 0)
                 return;
 
-            lock (_reloadSync)
+            _ruleChanges.Commit(() =>
             {
                 RuleStoreBatch.Commit(_rules, _baselines, () => _rules.UpsertMany(list), () =>
                 {
@@ -364,9 +370,7 @@ namespace EverDefault.Service.Hosting
                             handler.CaptureBaseline(rule);
                     }
                 });
-            }
-
-            Reload();
+            });
         }
 
         public void DeleteRule(Guid id)
@@ -380,12 +384,11 @@ namespace EverDefault.Service.Hosting
             if (list.Count == 0)
                 return;
 
-            lock (_reloadSync)
+            _ruleChanges.Commit(() =>
             {
                 RuleStoreBatch.Commit(_rules, _baselines, () => _rules.DeleteMany(list),
                     () => _baselines.DeleteForRules(list));
-            }
-            Reload();
+            });
         }
 
         public RunNowResult RunAllNow()

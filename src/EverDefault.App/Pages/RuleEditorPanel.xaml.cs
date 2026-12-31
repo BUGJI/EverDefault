@@ -96,6 +96,8 @@ namespace EverDefault.App
 
         internal NewRuleDraft NewDraft { get; private set; }
 
+        internal RuleBase EditingBase => _editingBase;
+
         // A navigation reset may replace the form while its previous save is pending.
         internal int DraftVersion { get; private set; }
 
@@ -121,7 +123,8 @@ namespace EverDefault.App
 
         internal bool BasedOn(RuleBase rule)
         {
-            return RuleDraft.SameContent(_editingBase, rule);
+            // Recreating a rule with the same ID can preserve its editable fields.
+            return _editingBase?.CreatedUtc == rule?.CreatedUtc && RuleDraft.SameContent(_editingBase, rule);
         }
 
         public bool CanSave

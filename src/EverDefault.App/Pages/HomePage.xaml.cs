@@ -269,6 +269,7 @@ namespace EverDefault.App
         internal static bool CanRunNow(RefreshSnapshot snapshot, RefreshSnapshot confirmed = null)
         {
             if (snapshot?.ServiceRunning != true || snapshot.Status?.MonitoringEnabled != true
+                || snapshot.Status.StartedUtc.Kind != DateTimeKind.Utc || snapshot.Status.RulesRevision <= 0
                 || snapshot.RulesUnavailable || snapshot.Rules == null)
                 return false;
 
@@ -315,7 +316,11 @@ namespace EverDefault.App
                     _host.ShowWarning("保护状态或规则发生变化，请重新确认后再试。");
                     return;
                 }
-                var response = await _host.SendAsync(IpcProtocol.CommandRunAll);
+                var response = await ConditionalRules.RunAllAsync(_host, new RuleChangeReceipt
+                {
+                    StartedUtc = snapshot.Status.StartedUtc,
+                    RulesRevision = snapshot.Status.RulesRevision
+                });
                 if (response?.Success != true)
                 {
                     _host.ShowWarning("执行失败：" + (response?.Error ?? "未收到后台响应。"));

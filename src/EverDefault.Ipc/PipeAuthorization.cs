@@ -143,6 +143,7 @@ namespace EverDefault.Ipc
                 { IpcProtocol.CommandRunAll, IpcCommandAccess.Privileged },
                 { IpcProtocol.CommandRunRule, IpcCommandAccess.Privileged },
                 { IpcProtocol.CommandRunRules, IpcCommandAccess.Privileged },
+                { IpcProtocol.CommandChangeRules, IpcCommandAccess.Privileged },
                 { IpcProtocol.CommandSaveRuleAndRun, IpcCommandAccess.Privileged },
                 { IpcProtocol.CommandSaveRulesAndRun, IpcCommandAccess.Privileged }
             };

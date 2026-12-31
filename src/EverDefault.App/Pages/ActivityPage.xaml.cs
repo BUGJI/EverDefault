@@ -356,10 +356,7 @@ namespace EverDefault.App
             if (window.ShowDialog() != true || window.Rules == null || window.Rules.Count == 0)
                 return;
 
-            var outcome = await RuleApply.SaveAndRunAsync(_host, window.Rules, "已更新保护。");
-            if (!outcome.Saved)
-                return;
-
+            await RuleApply.SaveAndRunAsync(_host, window.Rules, "已更新保护。", expected: new[] { rule });
             _host.Refresh();
         }
     }

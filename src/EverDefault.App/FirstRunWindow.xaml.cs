@@ -52,7 +52,7 @@ namespace EverDefault.App
         internal AppSettings SavedSettings { get; private set; }
         private bool _busy;
 
-        internal async Task<string> SaveAsync(IAppHost host, AppSettings settings, bool startup, List<string> payload)
+        internal async Task<string> SaveAsync(IAppHost host, AppSettings settings, bool startup, IReadOnlyList<RuleBase> payload)
         {
             if (_busy || Completed) return "正在保存或已经完成。";
             if (RulesSubmitted && !RulesSaved) return UnconfirmedRules;
@@ -65,7 +65,7 @@ namespace EverDefault.App
                 if (payload != null)
                 {
                     RulesSubmitted = true;
-                    var saved = await host.SendAsync(IpcProtocol.CommandSaveRulesAndRun, payload);
+                    var saved = await ConditionalRules.SaveAsync(host, payload, expected: null, run: true);
                     if (saved?.Success != true) return UnconfirmedRules + saved?.Error;
                     RulesSaved = true;
                     RunNowResult result;
@@ -367,7 +367,7 @@ namespace EverDefault.App
             SetSavingState();
             try
             {
-                List<string> payload = null;
+                IReadOnlyList<RuleBase> payload = null;
                 if (!skip && !_save.RulesSaved)
                 {
                     var selected = _recommendations.Where(r => r.IsSelected && r.Available).ToList();
@@ -389,7 +389,7 @@ namespace EverDefault.App
                             SetStatus("没有读取到当前默认程序，请稍后再试。", true);
                             return;
                         }
-                        payload = rules.Select(RuleCodec.Serialize).ToList();
+                        payload = rules;
                     }
                 }
 

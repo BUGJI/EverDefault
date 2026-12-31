@@ -644,16 +644,17 @@ namespace EverDefault.App
                 return;
             }
 
-            var window = new RuleEditorWindow(this, row.Rule.Module, row.Rule)
+            var original = row.Rule;
+            var window = new RuleEditorWindow(this, original.Module, original)
             {
                 Owner = this,
-                ExistingStillCurrent = () => RuleDraft.StillCurrent(row.Rule,
-                    RuleDraft.FindRow(_lastSnapshot?.Rules, row.Rule.Id)?.Rule, _serviceRunning)
+                ExistingStillCurrent = () => RuleDraft.StillCurrent(original,
+                    RuleDraft.FindRow(_lastSnapshot?.Rules, original.Id)?.Rule, _serviceRunning)
             };
             if (window.ShowDialog() != true || window.Rules == null || window.Rules.Count == 0)
                 return;
 
-            SaveRules(window.Rules);
+            _ = SaveRulesAsync(window.Rules, original);
         }
 
         public void TogglePause() => ApplyGuardAction(_lastFeedback);
@@ -697,12 +698,7 @@ namespace EverDefault.App
             }
         }
 
-        private void SaveRules(IEnumerable<RuleBase> rules)
-        {
-            _ = SaveRulesAsync(rules);
-        }
-
-        private async Task SaveRulesAsync(IEnumerable<RuleBase> rules)
+        private async Task SaveRulesAsync(IEnumerable<RuleBase> rules, RuleBase original)
         {
             var list = (rules ?? Enumerable.Empty<RuleBase>())
                 .Where(r => r != null)
@@ -710,7 +706,7 @@ namespace EverDefault.App
             if (list.Count == 0)
                 return;
 
-            await RuleApply.SaveAndRunAsync(this, list);
+            await RuleApply.SaveAndRunAsync(this, list, expected: new[] { original });
             Refresh();
         }
 

@@ -39,7 +39,8 @@ namespace EverDefault.App
 
         public static async Task<SaveApplyOutcome> SaveAndRunAsync(
             IAppHost host, IEnumerable<RuleBase> rules,
-            string savedMessage = null, bool showMessages = true)
+            string savedMessage = null, bool showMessages = true,
+            IEnumerable<RuleBase> expected = null)
         {
             var outcome = new SaveApplyOutcome();
             var list = (rules ?? Enumerable.Empty<RuleBase>())
@@ -52,7 +53,7 @@ namespace EverDefault.App
                 return outcome;
             }
 
-            try { await SendAndReadAsync(host, list, outcome); }
+            try { await SendAndReadAsync(host, list, outcome, expected); }
             catch (Exception ex) when (!(ex is OutOfMemoryException))
             {
                 outcome.Error = ex.Message;
@@ -63,26 +64,18 @@ namespace EverDefault.App
             return outcome;
         }
 
-        private static async Task SendAndReadAsync(IAppHost host, List<RuleBase> list, SaveApplyOutcome outcome)
+        private static async Task SendAndReadAsync(IAppHost host, List<RuleBase> list, SaveApplyOutcome outcome,
+            IEnumerable<RuleBase> expected)
         {
-            var payload = list.Count == 1
-                ? new List<string> { RuleCodec.Serialize(list[0]) }
-                : await Task.Run(() => list.Select(RuleCodec.Serialize).ToList());
+            // Save first so the edit is kept even when the user declines a destructive apply.
             var destructive = list.Any(IsDestructive);
-            IpcResponse response;
+            var response = await ConditionalRules.SaveAsync(host, list, expected, run: !destructive);
+            outcome.Saved = response.Success;
+            outcome.Error = response.Error;
+            if (!outcome.Saved) return;
 
             if (destructive)
             {
-                // Save first so the edit is kept even when the user declines the apply.
-                response = list.Count == 1
-                    ? await host.SendAsync(IpcProtocol.CommandSaveRule, payload[0])
-                    : await host.SendAsync(IpcProtocol.CommandSaveRules, payload);
-
-                outcome.Saved = response.Success;
-                outcome.Error = response.Error;
-                if (!outcome.Saved)
-                    return;
-
                 if (!host.Confirm(
                     "已保存。\n\n其中包含会删除注册表项的保护，立即应用可能会移除匹配到的项目。\n\n是否立即应用？",
                     "立即应用", true))
@@ -91,19 +84,10 @@ namespace EverDefault.App
                     return;
                 }
 
-                var ids = list.Select(r => r.Id.ToString()).ToList();
-                response = list.Count == 1
-                    ? await host.SendAsync(IpcProtocol.CommandRunRule, ids[0])
-                    : await host.SendAsync(IpcProtocol.CommandRunRules, ids);
-            }
-            else
-            {
-                response = list.Count == 1
-                    ? await host.SendAsync(IpcProtocol.CommandSaveRuleAndRun, payload[0])
-                    : await host.SendAsync(IpcProtocol.CommandSaveRulesAndRun, payload);
-
-                outcome.Saved = response.Success;
-                outcome.Error = response.Error;
+                var receipt = PipeJson.Deserialize<RuleChangeReceipt>(response.Payload);
+                if (receipt?.IsValid != true)
+                    throw new InvalidOperationException("缺少保存回执，请核对已保存的规则再执行。");
+                response = await ConditionalRules.RunSavedAsync(host, list.Select(r => r.Id), receipt);
             }
 
             if (response.Success)

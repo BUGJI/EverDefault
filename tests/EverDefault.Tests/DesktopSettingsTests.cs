@@ -143,10 +143,22 @@ namespace EverDefault.Tests
             Assert.False(HomePage.CanRunNow(now, confirmed));
         }
 
+        [Fact]
+        public void RunAllRequiresAnIdentifiableServiceAndRuleVersion()
+        {
+            var snapshot = Ready();
+            snapshot.Status.StartedUtc = default(DateTime);
+            Assert.False(HomePage.CanRunNow(snapshot));
+            snapshot = Ready();
+            snapshot.Status.RulesRevision = 0;
+            Assert.False(HomePage.CanRunNow(snapshot));
+        }
+
         private static RefreshSnapshot Ready() => new RefreshSnapshot
         {
             ServiceRunning = true,
-            Status = new ServiceStatus { MonitoringEnabled = true, RulesRevision = 1 },
+            Status = new ServiceStatus { MonitoringEnabled = true, RulesRevision = 1,
+                StartedUtc = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc) },
             Rules = new List<RuleRow> { new RuleRow(new CustomRegistryRule { Enabled = true }) }
         };
     }

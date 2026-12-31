@@ -50,7 +50,8 @@ namespace EverDefault.App
 
         internal static bool StillCurrent(RuleBase expected, RuleBase latest, bool connected)
         {
-            return connected && (expected == null ? latest == null : SameContent(expected, latest));
+            return connected && (expected == null ? latest == null :
+                latest != null && expected.CreatedUtc == latest.CreatedUtc && SameContent(expected, latest));
         }
 
         // Basic mode may split one selection into several rules with fresh defaults.

@@ -20,6 +20,7 @@ namespace EverDefault.Service.Hosting
     {
         private readonly List<RuleBase> _rules;
         private readonly Dictionary<Guid, RuleBase> _byId;
+        private readonly HashSet<Guid> _ambiguous;
         private readonly List<ConflictReport> _reports;
         private readonly HashSet<Guid> _conflictingIds;
         private readonly IReadOnlyCollection<Guid> _conflictingView;
@@ -57,6 +58,13 @@ namespace EverDefault.Service.Hosting
             {
                 if (!_byId.ContainsKey(rule.Id))
                     _byId.Add(rule.Id, rule);
+                else
+                {
+                    // Legacy files may contain two definitions of one ID. Never let a
+                    // conditional edit compare one of them and overwrite the other.
+                    if (_ambiguous == null) _ambiguous = new HashSet<Guid>();
+                    _ambiguous.Add(rule.Id);
+                }
             }
 
             _reports = new List<ConflictReport>(reports?.Count ?? 0);
@@ -111,6 +119,8 @@ namespace EverDefault.Service.Hosting
         // with duplicate IDs. Only requested records cross the ownership boundary.
         internal RuleBase CopyRule(Guid id) =>
             _byId.TryGetValue(id, out var rule) ? RuleClone.Clone(rule) : null;
+
+        internal bool IsAmbiguous(Guid id) => _ambiguous != null && _ambiguous.Contains(id);
 
         internal List<RuleBase> CopyRules() => RuleClone.CloneAll(_rules);
 

@@ -49,9 +49,13 @@ namespace EverDefault.Tests
             var row = new RuleRow(original);
             var replacement = Draft();
             replacement.Id = original.Id;
+            replacement.CreatedUtc = original.CreatedUtc;
             replacement.UpdatedUtc = original.UpdatedUtc.AddMinutes(1);
             row.Update(replacement);
             Assert.True(RuleDraft.StillCurrent(original, row.Rule, true));
+            replacement.CreatedUtc = original.CreatedUtc.AddSeconds(1);
+            Assert.False(RuleDraft.StillCurrent(original, row.Rule, true));
+            replacement.CreatedUtc = original.CreatedUtc;
             replacement.Enabled = true;
             Assert.False(RuleDraft.StillCurrent(original, row.Rule, true));
             Assert.False(RuleDraft.StillCurrent(original, null, true));

@@ -51,6 +51,9 @@ namespace EverDefault.Service.Hosting
                     case IpcProtocol.CommandGetRules:
                         return IpcResponse.Ok(RuleCodec.SerializeObject(_host.GetRules()));
 
+                    case IpcProtocol.CommandChangeRules:
+                        return _host.ChangeRules(RuleChange.Parse(request.Payload));
+
                     case IpcProtocol.CommandSaveRule:
                         var ruleJson = PipeJson.Deserialize<string>(request.Payload);
                         var rule = RuleCodec.Deserialize(ruleJson);

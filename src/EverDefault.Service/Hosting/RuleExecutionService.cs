@@ -149,13 +149,14 @@ namespace EverDefault.Service.Hosting
             return RuleCatalog.IsRunnable(source, rule, settings, _os, _hasHandler);
         }
 
-        public RunNowResult RunAllNow()
+        public RunNowResult RunAllNow() => RunAllNow(_catalog.Current);
+
+        internal RunNowResult RunAllNow(RuleCatalogSnapshot snapshot)
         {
             var settings = _settings.Load();
             if (!settings.MonitoringEnabled)
-                return MonitoringDisabled(_catalog.Current.RuleCount);
+                return MonitoringDisabled(snapshot.RuleCount);
 
-            var snapshot = _catalog.Current;
             var total = snapshot.RuleCount;
             var eligible = snapshot.CopyRules();
             eligible.RemoveAll(r => !Eligible(snapshot, r, settings));

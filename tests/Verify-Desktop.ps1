@@ -20,6 +20,7 @@ try {
         'ServiceExecutionTests',
         'ServicePreferenceTests',
         'ServiceSchedulingTests',
+        'ServiceRuleChangeTests',
         'ServiceWatchDispatchTests',
         'ServiceWatchManagerTests',
         'ServiceObservationTests',

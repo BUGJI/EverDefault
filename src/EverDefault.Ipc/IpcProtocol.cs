@@ -12,6 +12,7 @@ namespace EverDefault.Ipc
         public const string CommandGetStatus = "getStatus";
         public const string CommandGetRules = "getRules";
         public const string CommandSaveRule = "saveRule";
+        public const string CommandChangeRules = "changeRules";
         public const string CommandSaveRules = "saveRules";
         public const string CommandDeleteRule = "deleteRule";
         public const string CommandDeleteRules = "deleteRules";

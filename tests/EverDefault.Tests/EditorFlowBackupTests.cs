@@ -293,14 +293,14 @@ namespace EverDefault.Tests
                 : Task.FromResult(IpcResponse.Fail("failure")) };
             var save = new FirstRunSave();
             var settings = new AppSettings { RunAtStartup = false };
-            var batch = new List<string> { "test" };
+            var batch = new RuleBase[] { Example() };
             Assert.NotNull(await save.SaveAsync(host, settings, true, batch));
             Assert.NotNull(await save.SaveAsync(host, settings, true, batch));
             Assert.NotNull(await save.SaveAsync(host, settings, true, null));
             Assert.False(settings.OnboardingCompleted);
             Assert.False(settings.RunAtStartup);
             Assert.False(save.Completed);
-            Assert.Equal(IpcProtocol.CommandSaveRulesAndRun, Assert.Single(host.Commands));
+            Assert.Equal(IpcProtocol.CommandChangeRules, Assert.Single(host.Commands));
         }
 
         [Fact]
@@ -311,7 +311,7 @@ namespace EverDefault.Tests
             AppSettings sent = null;
             host.Reply = (command, payload) =>
             {
-                if (command == IpcProtocol.CommandSaveRulesAndRun)
+                if (command == IpcProtocol.CommandChangeRules)
                     return Task.FromResult(IpcResponse.Ok(PipeJson.Serialize(
                         new RunNowResult { Started = true, Queued = 1, Succeeded = 1 })));
                 if (command == IpcProtocol.CommandGetSettings)
@@ -320,7 +320,7 @@ namespace EverDefault.Tests
                 return Task.FromResult(IpcResponse.Fail("failure"));
             };
             var save = new FirstRunSave();
-            Assert.NotNull(await save.SaveAsync(host, settings, true, new List<string> { "test" }));
+            Assert.NotNull(await save.SaveAsync(host, settings, true, new RuleBase[] { Example() }));
             Assert.True(save.RulesSaved);
             Assert.False(settings.OnboardingCompleted);
             Assert.False(settings.RunAtStartup);
@@ -331,7 +331,7 @@ namespace EverDefault.Tests
             Assert.Null(await save.SaveAsync(host, settings, true, null));
             Assert.True(save.Completed);
             Assert.True(settings.OnboardingCompleted && settings.RunAtStartup);
-            Assert.Equal(new[] { IpcProtocol.CommandSaveRulesAndRun,
+            Assert.Equal(new[] { IpcProtocol.CommandChangeRules,
                 IpcProtocol.CommandGetSettings, IpcProtocol.CommandSaveSettings,
                 IpcProtocol.CommandGetSettings, IpcProtocol.CommandSaveSettings }, host.Commands);
         }
@@ -344,10 +344,10 @@ namespace EverDefault.Tests
                     : IpcResponse.Ok(PipeJson.Serialize(new RunNowResult { Started = true, Failed = 1, Queued = 1 }))) };
             var save = new FirstRunSave();
             var settings = new AppSettings();
-            Assert.NotNull(await save.SaveAsync(host, settings, false, new List<string> { "test" }));
+            Assert.NotNull(await save.SaveAsync(host, settings, false, new RuleBase[] { Example() }));
             Assert.True(save.RulesSaved);
             Assert.False(save.Completed);
-            Assert.Equal(IpcProtocol.CommandSaveRulesAndRun, Assert.Single(host.Commands));
+            Assert.Equal(IpcProtocol.CommandChangeRules, Assert.Single(host.Commands));
             Assert.Null(await save.SaveAsync(host, settings, false, null));
             Assert.True(save.Completed);
             Assert.Equal(IpcProtocol.CommandGetSettings, host.Commands[1]);
@@ -363,7 +363,7 @@ namespace EverDefault.Tests
             var save = new FirstRunSave();
             var settings = new AppSettings();
             var pending = save.SaveAsync(host, settings, false, null);
-            Assert.NotNull(await save.SaveAsync(host, settings, false, new List<string> { "test" }));
+            Assert.NotNull(await save.SaveAsync(host, settings, false, new RuleBase[] { Example() }));
             Assert.False(save.Completed);
             reply.SetResult(IpcResponse.Fail("disconnected"));
             Assert.NotNull(await pending);
@@ -382,7 +382,7 @@ namespace EverDefault.Tests
             bool conflict = true;
             host.Reply = (command, payload) =>
             {
-                if (command == IpcProtocol.CommandSaveRulesAndRun)
+                if (command == IpcProtocol.CommandChangeRules)
                     return Task.FromResult(IpcResponse.Ok(PipeJson.Serialize(
                         new RunNowResult { Started = true, Queued = 1, Succeeded = 1 })));
                 if (command == IpcProtocol.CommandGetSettings)
@@ -401,7 +401,7 @@ namespace EverDefault.Tests
                 server = pending;
                 return Task.FromResult(IpcResponse.Ok());
             };
-            var error = await save.SaveAsync(host, input, true, new List<string> { "test" });
+            var error = await save.SaveAsync(host, input, true, new RuleBase[] { Example() });
             Assert.Contains(SettingsWrite.ConflictMessage, error);
             Assert.False(save.Completed);
             Assert.True(save.RulesSaved);
@@ -415,7 +415,7 @@ namespace EverDefault.Tests
             Assert.Equal(ThemeMode.Dark, server.Theme);
             Assert.Equal("current", Assert.Single(server.ServiceAuthorizedSids));
             Assert.True(SettingsWrite.Matches(server, save.SavedSettings));
-            Assert.Equal(new[] { IpcProtocol.CommandSaveRulesAndRun,
+            Assert.Equal(new[] { IpcProtocol.CommandChangeRules,
                 IpcProtocol.CommandGetSettings, IpcProtocol.CommandSaveSettings,
                 IpcProtocol.CommandGetSettings, IpcProtocol.CommandSaveSettings }, host.Commands);
         }
@@ -440,7 +440,7 @@ namespace EverDefault.Tests
             Assert.True(result.Saved);
             Assert.False(RuleApply.FullyApplied(result.Result));
             Assert.Single(host.Warnings);
-            Assert.Equal(IpcProtocol.CommandSaveRuleAndRun, Assert.Single(host.Commands));
+            Assert.Equal(IpcProtocol.CommandChangeRules, Assert.Single(host.Commands));
         }
 
         [Fact]
@@ -452,12 +452,56 @@ namespace EverDefault.Tests
             var result = await RuleApply.SaveAndRunAsync(host, new[] { rule });
             Assert.True(result.Saved);
             Assert.True(result.Declined);
-            Assert.Equal(IpcProtocol.CommandSaveRule, Assert.Single(host.Commands));
+            Assert.Equal(IpcProtocol.CommandChangeRules, Assert.Single(host.Commands));
             Assert.Empty(host.Warnings);
+        }
+
+        [Fact]
+        public async Task DelayedApplyUsesTheSaveReceiptAndSurfacesInterveningChanges()
+        {
+            var current = Example();
+            current.OnMismatch = RuleAction.Delete;
+            var updated = RuleClone.Clone(current);
+            updated.Name = "updated";
+            var receipt = new RuleChangeReceipt { StartedUtc = DateTime.UtcNow, RulesRevision = 42 };
+            var calls = new List<RuleChange>();
+            var host = new FakeHost { Accept = true };
+            host.Reply = (command, payload) =>
+            {
+                calls.Add(RuleChange.Parse(PipeFraming.Serialize(payload)));
+                return Task.FromResult(calls.Count == 1
+                    ? IpcResponse.Ok(PipeJson.Serialize(receipt)) : IpcResponse.Fail(RuleChange.ConflictMessage));
+            };
+            var outcome = await RuleApply.SaveAndRunAsync(host, new[] { updated }, expected: new[] { current });
+            Assert.True(outcome.Saved);
+            Assert.False(outcome.Declined);
+            Assert.Equal(RuleChange.ConflictMessage, outcome.Error);
+            Assert.Contains(RuleChange.ConflictMessage, Assert.Single(host.Warnings));
+            Assert.Equal(2, calls.Count);
+            Assert.All(host.Commands, command => Assert.Equal(IpcProtocol.CommandChangeRules, command));
+            Assert.Equal(RuleChangeKind.Save, calls[0].Kind);
+            Assert.Equal(RuleChange.Fingerprint(current), Assert.Single(calls[0].Items).Expected);
+            Assert.Equal(RuleChangeKind.RunSaved, calls[1].Kind);
+            Assert.Equal(current.Id, Assert.Single(calls[1].Items).Id);
+            Assert.Equal(receipt.StartedUtc, calls[1].Receipt.StartedUtc);
+            Assert.Equal(receipt.RulesRevision, calls[1].Receipt.RulesRevision);
+        }
+
+        [Fact]
+        public async Task MissingSaveReceiptNeverExecutesEvenIfConfirmed()
+        {
+            var rule = Example();
+            rule.OnMismatch = RuleAction.Delete;
+            var host = new FakeHost { Accept = true, Reply = (cmd, body) => Task.FromResult(IpcResponse.Ok("{}")) };
+            var result = await RuleApply.SaveAndRunAsync(host, new[] { rule });
+            Assert.True(result.Saved);
+            Assert.Contains("回执", Assert.Single(host.Warnings));
+            Assert.Equal(IpcProtocol.CommandChangeRules, Assert.Single(host.Commands));
         }
 
         private sealed class FakeHost : IAppHost
         {
+            public bool Accept;
             public readonly List<string> Commands = new List<string>();
             public readonly List<string> Warnings = new List<string>();
             public Func<string, object, Task<IpcResponse>> Reply { get; set; }
@@ -472,7 +516,7 @@ namespace EverDefault.Tests
             public bool ServiceRunning => true;
             public bool CloseToTray { get; set; }
             public bool Confirm(string message) => false;
-            public bool Confirm(string message, string confirmText, bool destructive) => false;
+            public bool Confirm(string message, string confirmText, bool destructive) => Accept;
             public void ShowWarning(string message) { Warnings.Add(message); }
             public void ShowInfo(string message) { }
             public void Refresh() { }

@@ -163,7 +163,7 @@ namespace EverDefault.App
         {
             if (RuleDraft.StillCurrent(expected, CurrentRule()?.Rule, _serviceRunning))
                 return true;
-            _host.ShowWarning("连接或规则在确认期间发生变化，本次操作已取消。请核对后重试。");
+            _host.ShowWarning("连接或规则已发生变化，本次操作已取消。请核对后重试。");
             return false;
         }
 
@@ -304,16 +304,18 @@ namespace EverDefault.App
                 return;
             }
 
-            var target = current.Rule;
+            var target = Editor.EditingBase;
+            if (!CheckTarget(target)) return;
             if (!_host.Confirm("删除规则「" + current.Name + "」？删除后不再保护它的目标。" +
                     (Editor.IsDirty ? "\n当前未保存的修改也会丢失。" : ""),
                     "删除规则", true) || !CheckTarget(target))
                 return;
 
-            var response = await _host.SendAsync(IpcProtocol.CommandDeleteRule, target.Id.ToString());
+            var response = await ConditionalRules.DeleteAsync(_host, new[] { target });
             if (!response.Success)
             {
                 _host.ShowWarning("未能确认规则已删除。\n" + response.Error);
+                _host.Refresh();
                 return;
             }
 
@@ -334,7 +336,8 @@ namespace EverDefault.App
                 return;
             }
 
-            var target = current.Rule;
+            var target = Editor.EditingBase;
+            if (!CheckTarget(target)) return;
             if (Editor.IsDirty && !_host.Confirm(
                 "有未保存的修改。是否继续执行上次保存的版本？", "执行已保存版本", false))
                 return;
@@ -343,11 +346,11 @@ namespace EverDefault.App
                 return;
             if (!CheckTarget(target)) return;
 
-            var response = await _host.SendAsync(
-                IpcProtocol.CommandRunRule, target.Id.ToString());
+            var response = await ConditionalRules.RunSelectedAsync(_host, new[] { target });
             if (!response.Success)
             {
                 _host.ShowWarning("执行失败：" + response.Error);
+                _host.Refresh();
                 return;
             }
 
@@ -365,12 +368,16 @@ namespace EverDefault.App
 
         private async Task EditorSaveAsync()
         {
+            // Polling may already have replaced the selected row while the draft stayed open.
+            var version = Editor.DraftVersion;
+            var expected = Editor.EditingBase;
             if (_externalChange)
             {
                 var target = CurrentRule()?.Rule;
                 if (!_host.Confirm("后台已更新或删除此规则。保存会覆盖最新内容或重新创建规则，是否继续？",
-                    "仍然保存", true) || !CheckTarget(target))
+                    "仍然保存", true) || version != Editor.DraftVersion || !CheckTarget(target))
                     return;
+                expected = target; // An explicitly confirmed recreation must still find the ID absent.
             }
             string error;
             var rule = Editor.BuildRule(out error);
@@ -380,7 +387,6 @@ namespace EverDefault.App
                 return;
             }
 
-            var version = Editor.DraftVersion;
             var creating = Editor.NewDraft;
             if (creating != null)
             {
@@ -407,11 +413,14 @@ namespace EverDefault.App
                         Editor.ShowError("规则再次发生变化。未覆盖，请重新核对。");
                         return;
                     }
+                    expected = saved;
                 }
             }
 
+            // A retry may have found an earlier successful creation. Keep its identity.
+            if (expected != null) rule.CreatedUtc = expected.CreatedUtc;
             var outcome = await RuleApply.SaveAndRunAsync(
-                _host, new[] { rule }, showMessages: false);
+                _host, new[] { rule }, showMessages: false, expected: expected == null ? null : new[] { expected });
             if (Editor.DraftVersion != version)
             {
                 _host.Refresh();
@@ -456,14 +465,14 @@ namespace EverDefault.App
 
         private async Task ChangeAppAsync()
         {
-            var current = CurrentRule();
-            var primary = current == null ? null : current.Rule as DefaultAppRule;
+            var primary = Editor.EditingBase as DefaultAppRule;
             if (primary == null)
             {
                 _host.ShowInfo("请先选择一条默认应用规则。");
                 return;
             }
 
+            if (!CheckTarget(primary)) return;
             var extensions = new List<string>();
             foreach (var extension in primary.Extensions)
             {
@@ -511,10 +520,11 @@ namespace EverDefault.App
             };
 
             var outcome = await RuleApply.SaveAndRunAsync(
-                _host, new[] { updated }, "已换应用。", showMessages: false);
+                _host, new[] { updated }, "已换应用。", showMessages: false, expected: new[] { primary });
             if (!outcome.Saved)
             {
                 _host.ShowWarning("保存失败：\n" + outcome.Error);
+                _host.Refresh();
                 return;
             }
 
@@ -579,7 +589,7 @@ namespace EverDefault.App
                 KeyPatterns = new List<string> { @"HKEY_CURRENT_USER\Software\EverDefaultTest" }
             };
 
-            var response = await _host.SendAsync(IpcProtocol.CommandSaveRule, RuleCodec.Serialize(rule));
+            var response = await ConditionalRules.SaveAsync(_host, new[] { rule }, expected: null);
             if (!response.Success)
             {
                 _host.ShowWarning("无法确认测试规则已创建。\n" + response.Error);

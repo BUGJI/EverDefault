@@ -29,7 +29,13 @@ namespace EverDefault.Tests
             Assert.Equal(_a.Id, host.Saved.Id);
             Assert.Equal(_a.UpdatedUtc, host.Saved.UpdatedUtc);
             Assert.Empty(dialog.Rows);
-            Assert.Equal(new[] { IpcProtocol.CommandGetRules, IpcProtocol.CommandSaveRule,
+            Assert.Equal(RuleChangeKind.Save, host.Change.Kind);
+            Assert.True(host.Change.RequireConflict);
+            var item = Assert.Single(host.Change.Items);
+            Assert.Equal(_a.Id, item.Id);
+            Assert.False(item.ExpectMissing);
+            Assert.Equal(RuleChange.Fingerprint(_a), item.Expected);
+            Assert.Equal(new[] { IpcProtocol.CommandGetRules, IpcProtocol.CommandChangeRules,
                 IpcProtocol.CommandGetRules }, host.Commands);
         }
 
@@ -83,6 +89,7 @@ namespace EverDefault.Tests
             Assert.Contains("未能确认", await dialog.DisableAsync(old));
             Assert.True(_a.Enabled);
             Assert.False(host.Saved.Enabled);
+            Assert.Equal(new[] { IpcProtocol.CommandGetRules, IpcProtocol.CommandChangeRules }, host.Commands);
             Assert.False(dialog.CanDisable(old));
             Assert.Empty(dialog.Rows);
         }
@@ -158,6 +165,7 @@ namespace EverDefault.Tests
             private readonly Queue<Task<IpcResponse>> _responses;
             internal readonly List<string> Commands = new List<string>();
             internal readonly TaskCompletionSource<bool> Saving = new TaskCompletionSource<bool>();
+            internal RuleChange Change;
             internal RuleBase Saved;
             internal int RefreshCount;
             public bool ServiceRunning => true;
@@ -171,9 +179,10 @@ namespace EverDefault.Tests
             public Task<IpcResponse> SendAsync(string command, object payload)
             {
                 Commands.Add(command);
-                if (command == IpcProtocol.CommandSaveRule)
+                if (command == IpcProtocol.CommandChangeRules)
                 {
-                    Saved = RuleCodec.Deserialize((string)payload);
+                    Change = RuleChange.Parse(PipeJson.Serialize(payload));
+                    Saved = Change.Items.Single().Value;
                     Saving.TrySetResult(true);
                 }
                 return _responses.Dequeue();

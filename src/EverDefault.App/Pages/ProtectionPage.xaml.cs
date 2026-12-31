@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using EverDefault.App.Services;
@@ -158,7 +158,7 @@ namespace EverDefault.App
             if (window.ShowDialog() != true || window.Rules == null || window.Rules.Count == 0)
                 return;
 
-            await SaveRules(window.Rules, "已保护当前默认程序。", apply: true);
+            await SaveAndApplyAsync(window.Rules, "已保护当前默认程序。");
         }
 
         private async void OnAddDefaultApp(object sender, RoutedEventArgs e)
@@ -175,7 +175,7 @@ namespace EverDefault.App
             if (window.ShowDialog() != true || window.Rules == null || window.Rules.Count == 0)
                 return;
 
-            await SaveRules(window.Rules, "已保护这个文件类型。", apply: true);
+            await SaveAndApplyAsync(window.Rules, "已保护这个文件类型。");
         }
 
         private async void OnAddNameSpace(object sender, RoutedEventArgs e)
@@ -183,7 +183,7 @@ namespace EverDefault.App
             await AddViaEditor(RuleModule.NameSpace);
         }
 
-        private async System.Threading.Tasks.Task AddViaEditor(RuleModule module)
+        private async Task AddViaEditor(RuleModule module)
         {
             if (!_serviceRunning)
                 return;
@@ -196,7 +196,7 @@ namespace EverDefault.App
             if (window.ShowDialog() != true || window.Rules == null || window.Rules.Count == 0)
                 return;
 
-            await SaveRules(window.Rules, "已添加保护。", apply: true);
+            await SaveAndApplyAsync(window.Rules, "已添加保护。");
         }
 
         private async void OnToggle(object sender, RoutedEventArgs e)
@@ -217,7 +217,7 @@ namespace EverDefault.App
                 foreach (var rule in changed)
                     rule.Enabled = enabled;
 
-                await SaveRules(changed, enabled ? "已启用保护。" : "已停用保护。");
+                await SaveChangesAsync(changed, item.Rules, enabled ? "已启用保护。" : "已停用保护。");
             }
             finally
             {
@@ -260,7 +260,7 @@ namespace EverDefault.App
             if (rules.Count == 0)
                 return;
 
-            await SaveRules(rules, "已恢复保护。");
+            await SaveChangesAsync(rules, item.Rules, "已恢复保护。");
         }
 
         private async void OnEdit(object sender, RoutedEventArgs e)
@@ -279,7 +279,7 @@ namespace EverDefault.App
             if (window.ShowDialog() != true || window.Rules == null || window.Rules.Count == 0)
                 return;
 
-            await SaveRules(window.Rules, "已更新保护。", apply: true);
+            await SaveAndApplyAsync(window.Rules, "已更新保护。", target);
         }
 
         private bool IsCurrent(RuleBase target)
@@ -302,7 +302,7 @@ namespace EverDefault.App
             var message = minutes > 0
                 ? "已暂停 " + DescribeDuration(minutes) + "，到时会自动恢复。"
                 : "已恢复保护。";
-            await SaveRules(changed, message);
+            await SaveChangesAsync(changed, item.Rules, message);
         }
 
         private async void OnPauseAll(object sender, RoutedEventArgs e)
@@ -315,30 +315,30 @@ namespace EverDefault.App
             await PauseAll(MinutesFrom(sender));
         }
 
-        private async System.Threading.Tasks.Task PauseAll(int minutes)
+        private async Task PauseAll(int minutes)
         {
             if (_allItems.Count == 0 || minutes <= 0)
                 return;
 
             var until = DateTime.UtcNow.AddMinutes(minutes);
-            var rules = ProtectionCommands.PauseRules(
-                _allItems.SelectMany(item => item.Rules), until);
+            var originals = CurrentRules();
+            var rules = ProtectionCommands.PauseRules(originals, until);
 
             if (rules.Count == 0)
                 return;
 
-            await SaveRules(rules, "已暂停全部保护 " + DescribeDuration(minutes) + "，到时会自动恢复。");
+            await SaveChangesAsync(rules, originals, "已暂停全部保护 " + DescribeDuration(minutes) + "，到时会自动恢复。");
         }
 
         private async void OnResumeAll(object sender, RoutedEventArgs e)
         {
-            var rules = ProtectionCommands.ResumeRules(
-                _allItems.SelectMany(item => item.Rules));
+            var originals = CurrentRules();
+            var rules = ProtectionCommands.ResumeRules(originals);
 
             if (rules.Count == 0)
                 return;
 
-            await SaveRules(rules, "已恢复全部保护。");
+            await SaveChangesAsync(rules, originals, "已恢复全部保护。");
         }
 
         private static int MinutesFrom(object sender)
@@ -370,14 +370,13 @@ namespace EverDefault.App
                     "删除保护", true))
                 return;
 
-            if (!item.Rules.All(IsCurrent))
+            if (!_serviceRunning || !ProtectionEdits.StillCurrent(item.Rules, _lastRules))
             {
                 _host.ShowWarning("保护项在确认期间发生变化，未删除。请核对最新内容后重试。");
                 return;
             }
 
-            var ids = item.Rules.Select(r => r.Id.ToString()).ToList();
-            var response = await _host.SendAsync(IpcProtocol.CommandDeleteRules, ids);
+            var response = await ConditionalRules.DeleteAsync(_host, item.Rules);
             if (!response.Success)
                 _host.ShowWarning("保护项没能删除：" + response.Error);
             else
@@ -400,49 +399,66 @@ namespace EverDefault.App
             return list;
         }
 
-        private async System.Threading.Tasks.Task<bool> SaveRules(
-            IEnumerable<RuleBase> rules, string successMessage, bool refresh = true, bool apply = false)
+        private async Task SaveAndApplyAsync(IEnumerable<RuleBase> rules, string message, RuleBase original = null)
         {
-            var list = (rules ?? Enumerable.Empty<RuleBase>())
-                .Where(r => r != null)
-                .ToList();
-            if (list.Count == 0)
-                return true;
+            await RuleApply.SaveAndRunAsync(_host, rules, message,
+                expected: original == null ? null : new[] { original });
+            _host.Refresh();
+        }
 
-            if (apply)
-            {
-                var outcome = await RuleApply.SaveAndRunAsync(_host, list, successMessage);
-                if (refresh)
-                    _host.Refresh();
-
-                return outcome.Saved;
-            }
-
-            IpcResponse response;
-            try
-            {
-                var payload = list.Select(RuleCodec.Serialize).ToList();
-                response = await _host.SendAsync(IpcProtocol.CommandSaveRules, payload)
-                           ?? IpcResponse.Fail("未收到保存结果。");
-            }
-            catch (Exception ex)
-            {
-                response = IpcResponse.Fail(ex.Message);
-            }
-
-            if (refresh)
-                _host.Refresh();
-
-            if (!response.Success)
-            {
+        private async Task SaveChangesAsync(List<RuleBase> changes, IEnumerable<RuleBase> originals, string message)
+        {
+            var response = await ProtectionEdits.SaveAsync(_host, changes, originals);
+            _host.Refresh();
+            if (response.Success)
+                _host.ShowInfo(message);
+            else
                 _host.ShowWarning("保存失败：" + response.Error);
-                return false;
+        }
+    }
+
+    internal static class ProtectionEdits
+    {
+        // Pause/resume can skip a subset of the group. Pair only the affected rules
+        // with their displayed versions, never with a newer polling snapshot.
+        internal static Task<IpcResponse> SaveAsync(
+            IAppConnection host, List<RuleBase> changes, IEnumerable<RuleBase> originals)
+        {
+            var byId = new Dictionary<Guid, RuleBase>();
+            foreach (var original in originals)
+            {
+                if (byId.ContainsKey(original.Id))
+                    return Task.FromResult(IpcResponse.Fail("保护项编号重复，请核对规则。"));
+                byId.Add(original.Id, original);
             }
+            var expected = new List<RuleBase>(changes.Count);
+            foreach (var change in changes)
+            {
+                if (!byId.TryGetValue(change.Id, out var original))
+                    return Task.FromResult(IpcResponse.Fail("保护项已变化，请刷新后重试。"));
+                byId.Remove(change.Id);
+                expected.Add(original);
+            }
+            return ConditionalRules.SaveAsync(host, changes, expected);
+        }
 
-            if (!string.IsNullOrEmpty(successMessage))
-                _host.ShowInfo(successMessage);
-
-            return true;
+        internal static bool StillCurrent(IEnumerable<RuleBase> expected, IEnumerable<RuleRow> rows)
+        {
+            if (rows == null) return false;
+            var remaining = new Dictionary<Guid, RuleBase>();
+            foreach (var rule in expected)
+            {
+                if (remaining.ContainsKey(rule.Id)) return false;
+                remaining.Add(rule.Id, rule);
+            }
+            foreach (var row in rows)
+            {
+                if (!remaining.TryGetValue(row.Rule.Id, out var original)) continue;
+                if (!RuleDraft.SameContent(original, row.Rule)) return false;
+                remaining.Remove(row.Rule.Id);
+                if (remaining.Count == 0) return true;
+            }
+            return false;
         }
     }
 }

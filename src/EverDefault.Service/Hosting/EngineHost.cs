@@ -46,6 +46,7 @@ namespace EverDefault.Service.Hosting
         private List<string> _scopeSids = new List<string>();
         private DateTime _startedUtc;
         private int _rulesRevision = 1;
+        private int _logGeneration;
         private bool _disposed;
 
         public event Action<string> Trace;
@@ -312,6 +313,7 @@ namespace EverDefault.Service.Hosting
                 BlockedCount = _metrics.BlockedCount,
                 FailedCount = _metrics.FailedCount,
                 RulesRevision = Volatile.Read(ref _rulesRevision),
+                LogGeneration = Volatile.Read(ref _logGeneration),
                 LogLastId = _metrics.LogLastId
             };
         }
@@ -340,21 +342,17 @@ namespace EverDefault.Service.Hosting
             if (list.Count == 0)
                 return;
 
-            _rules.UpsertMany(list);
-
-            _baselines.BeginBatch();
-            try
+            lock (_reloadSync)
             {
-                foreach (var rule in list)
+                RuleStoreBatch.Commit(_rules, _baselines, () => _rules.UpsertMany(list), () =>
                 {
-                    IRuleModuleHandler handler;
-                    if (_handlers.TryGetValue(rule.Module, out handler))
-                        handler.CaptureBaseline(rule);
-                }
-            }
-            finally
-            {
-                _baselines.EndBatch();
+                    foreach (var rule in list)
+                    {
+                        IRuleModuleHandler handler;
+                        if (_handlers.TryGetValue(rule.Module, out handler))
+                            handler.CaptureBaseline(rule);
+                    }
+                });
             }
 
             Reload();
@@ -371,8 +369,11 @@ namespace EverDefault.Service.Hosting
             if (list.Count == 0)
                 return;
 
-            _rules.DeleteMany(list);
-            _baselines.DeleteForRules(list);
+            lock (_reloadSync)
+            {
+                RuleStoreBatch.Commit(_rules, _baselines, () => _rules.DeleteMany(list),
+                    () => _baselines.DeleteForRules(list));
+            }
             Reload();
         }
 
@@ -453,6 +454,7 @@ namespace EverDefault.Service.Hosting
         {
             _log.Clear();
             _metrics.Reset();
+            Interlocked.Increment(ref _logGeneration);
         }
 
         public AppSettings GetSettings()

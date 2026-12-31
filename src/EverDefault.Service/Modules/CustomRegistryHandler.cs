@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 using EverDefault.Core.Engine;
 using EverDefault.Core.Model;
 using EverDefault.Core.Util;
@@ -14,8 +15,6 @@ namespace EverDefault.Service.Modules
     /// </summary>
     public sealed class CustomRegistryHandler : IRuleModuleHandler
     {
-        private const char Separator = '\u0000';
-
         private readonly ModuleContext _ctx;
 
         public CustomRegistryHandler(ModuleContext ctx)
@@ -65,13 +64,53 @@ namespace EverDefault.Service.Modules
         /// Captures only the value the rule targets. A custom-registry rule names exactly one
         /// value, so the whole key must never be treated as the rule's scope.
         /// </summary>
-        private IReadOnlyList<RegistryValueData> CaptureTargetValues(CustomRegistryRule rule)
+        private Dictionary<string, RegistryValueData> CaptureTargetValues(CustomRegistryRule rule,
+            IReadOnlyList<BaselineRecord> previous = null)
         {
             var valueName = rule.ValueName ?? string.Empty;
-            return RegistrySnapshotter.Capture(_ctx.Registry, ResolvePatterns(rule.KeyPatterns), true)
-                .Where(v => string.Equals(v.Name ?? string.Empty, valueName,
-                    StringComparison.OrdinalIgnoreCase))
-                .ToList();
+            var targets = new Dictionary<string, RegistryValueData>(StringComparer.OrdinalIgnoreCase);
+            foreach (var pattern in ResolvePatterns(rule.KeyPatterns).Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                if (string.IsNullOrWhiteSpace(pattern)) continue;
+                if (!Wildcard.HasWildcard(pattern))
+                {
+                    ReadTarget(targets, pattern, valueName);
+                    continue;
+                }
+
+                var prefix = Wildcard.StaticPrefix(pattern);
+                if (string.IsNullOrEmpty(prefix)) continue;
+                foreach (var path in _ctx.Registry.EnumerateSubKeys(prefix, true))
+                    if (Wildcard.IsMatch(path, pattern)) ReadTarget(targets, path, valueName);
+
+                // A previously captured child may itself have disappeared. It must
+                // still be under this resolved prefix and match the current rule.
+                if (previous == null) continue;
+                var root = prefix + "\\";
+                foreach (var record in previous)
+                    if (IsTarget(record, rule) && record.KeyPath.StartsWith(root, StringComparison.OrdinalIgnoreCase)
+                        && Wildcard.IsMatch(record.KeyPath, pattern))
+                        ReadTarget(targets, record.KeyPath, valueName);
+            }
+            return targets;
+        }
+
+        private static bool IsTarget(BaselineRecord record, CustomRegistryRule rule)
+        {
+            return record != null && record.Exists && !string.IsNullOrWhiteSpace(record.KeyPath)
+                   && (record.RuleId == rule.Id || record.RuleId == Guid.Empty)
+                   && string.Equals(record.ValueName ?? string.Empty, rule.ValueName ?? string.Empty,
+                       StringComparison.OrdinalIgnoreCase);
+        }
+
+        private void ReadTarget(Dictionary<string, RegistryValueData> targets, string path, string name)
+        {
+            if (targets.ContainsKey(path)) return;
+            var value = _ctx.Registry.ReadValue(path, name);
+            if (value == null || !string.Equals(value.KeyPath, path, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(value.Name ?? string.Empty, name, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("无法确认读取到的是规则指定的值。");
+            targets.Add(path, value);
         }
 
         public void CaptureBaseline(RuleBase rule)
@@ -81,8 +120,9 @@ namespace EverDefault.Service.Modules
                 return;
 
             var values = CaptureTargetValues(custom);
-            var records = values.Select(v => new BaselineRecord
+            var records = values.Values.Where(v => v.Exists).Select(v => new BaselineRecord
             {
+                RuleId = rule.Id,
                 KeyPath = v.KeyPath,
                 ValueName = v.Name,
                 Exists = v.Exists,
@@ -99,7 +139,7 @@ namespace EverDefault.Service.Modules
                 SeedPolicy(custom, records);
         }
 
-        private static RuleAction EffectiveAction(CustomRegistryRule rule)
+        internal static RuleAction EffectiveAction(CustomRegistryRule rule)
         {
             return rule.OnMismatch != RuleAction.Restore ? rule.OnMismatch : rule.Action;
         }
@@ -156,21 +196,37 @@ namespace EverDefault.Service.Modules
                 return RuleRunOutcome.Ok();
 
             var failed = false;
-            var current = CaptureTargetValues(custom);
-            var currentMap = current.ToDictionary(v => v.KeyPath + Separator + v.Name, v => v,
-                StringComparer.OrdinalIgnoreCase);
-
-            var baseline = _ctx.Baselines.GetForRule(rule.Id)
-                .ToDictionary(b => b.KeyPath + Separator + b.ValueName, b => b,
-                    StringComparer.OrdinalIgnoreCase);
+            var records = _ctx.Baselines.GetForRule(rule.Id);
+            var current = CaptureTargetValues(custom, records);
+            var baseline = new Dictionary<string, BaselineRecord>(StringComparer.OrdinalIgnoreCase);
+            foreach (var record in records)
+            {
+                if (!IsTarget(record, custom) || !current.ContainsKey(record.KeyPath)) continue;
+                if (baseline.ContainsKey(record.KeyPath))
+                    return RuleRunOutcome.Failed("指定的注册表值存在多份基线，未执行更改。");
+                baseline.Add(record.KeyPath, record);
+            }
 
             var expectedMode = custom.MatchType != ValueMatchType.AnyChange && custom.ExpectedData != null;
+            var explicitRestore = expectedMode && EffectiveAction(custom) == RuleAction.Restore
+                && (custom.MatchType == ValueMatchType.Exact || custom.MatchType == ValueMatchType.Regex
+                    || custom.MatchType == ValueMatchType.Contains);
 
-            // Present (or newly added) values.
-            foreach (var value in current)
+            foreach (var value in current.Values)
             {
-                BaselineRecord desired;
-                if (expectedMode)
+                baseline.TryGetValue(value.KeyPath, out var desired);
+                // Reading a missing target does not authorize creating a new value.
+                if (!value.Exists && desired == null) continue;
+
+                if (explicitRestore)
+                {
+                    if (!RestoreExpected(custom, value, desired, origin)) failed = true;
+                }
+                else if (!value.Exists)
+                {
+                    if (!Apply(custom, rule, value, desired, origin, "value deleted")) failed = true;
+                }
+                else if (expectedMode)
                 {
                     if (!MatchesExpected(custom, value))
                     {
@@ -186,7 +242,7 @@ namespace EverDefault.Service.Modules
                             failed = true;
                     }
                 }
-                else if (baseline.TryGetValue(value.KeyPath + Separator + value.Name, out desired))
+                else if (desired != null)
                 {
                     if (!string.Equals(desired.Data, value.Data, StringComparison.Ordinal)
                         || !string.Equals(desired.ValueKind, value.Kind, StringComparison.Ordinal))
@@ -203,25 +259,98 @@ namespace EverDefault.Service.Modules
                 }
             }
 
-            // Values removed since the baseline.
-            foreach (var record in baseline.Values)
-            {
-                if (currentMap.ContainsKey(record.KeyPath + Separator + record.ValueName))
-                    continue;
-
-                var removed = new RegistryValueData
-                {
-                    KeyPath = record.KeyPath,
-                    Name = record.ValueName,
-                    Exists = false
-                };
-                if (!Apply(custom, rule, removed, record, origin, "value deleted"))
-                    failed = true;
-            }
-
             return failed
                 ? RuleRunOutcome.Failed("部分自定义注册表值未能还原")
                 : RuleRunOutcome.Ok();
+        }
+
+        private bool RestoreExpected(CustomRegistryRule rule, RegistryValueData current,
+            BaselineRecord baseline, ChangeOrigin origin)
+        {
+            var reason = current.Exists ? "expected value mismatch" : "value deleted";
+            var kind = string.IsNullOrWhiteSpace(rule.ExpectedKind)
+                ? current.Kind ?? baseline?.ValueKind
+                : rule.ExpectedKind.Trim();
+            BaselineRecord desired = null;
+            if (rule.MatchType == ValueMatchType.Exact)
+            {
+                if (current.Exists && string.Equals(current.Data, rule.ExpectedData, StringComparison.Ordinal)
+                    && string.Equals(current.Kind, kind, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            else if (rule.MatchType == ValueMatchType.Contains)
+            {
+                if (current.Exists && MatchesExpected(rule, current)) return true;
+                if (!current.Exists && baseline != null && (baseline.Data ?? string.Empty)
+                    .IndexOf(rule.ExpectedData, StringComparison.OrdinalIgnoreCase) >= 0)
+                    desired = baseline;
+            }
+            else
+            {
+                bool useBaseline, canRestore;
+                try
+                {
+                    if (current.Exists && SatisfiesPattern(rule, current.Data)) return true;
+                    useBaseline = baseline != null && SatisfiesPattern(rule, baseline.Data);
+                    canRestore = useBaseline || SatisfiesPattern(rule, rule.ExpectedData);
+                }
+                catch (ArgumentException)
+                {
+                    return CannotRestore(rule, current, origin, "正则表达式无效。");
+                }
+                catch (RegexMatchTimeoutException)
+                {
+                    return CannotRestore(rule, current, origin, "正则表达式匹配超时。");
+                }
+                // A pattern describes acceptable text. Prefer the last known
+                // valid value, and never write a literal that fails its own test.
+                if (!canRestore)
+                    return CannotRestore(rule, current, origin, "正则表达式没有可用于还原的匹配值。");
+                if (useBaseline) desired = baseline;
+            }
+
+            desired = desired ?? new BaselineRecord
+            {
+                KeyPath = current.KeyPath, ValueName = current.Name,
+                Exists = true, ValueKind = kind, Data = rule.ExpectedData
+            };
+            if (!CanRoundTrip(desired.ValueKind ?? current.Kind, desired.Data))
+                return CannotRestore(rule, current, origin, "期望值类型无效或写入后文本会改变，请检查类型和数据格式。");
+            return Apply(rule, rule, current, desired, origin, reason);
+        }
+
+        // For example, a DWord written as "001" is always read back as "1".
+        // Repeating that same write on every notification can never satisfy Exact.
+        private static bool CanRoundTrip(string kind, string data)
+        {
+            var type = RegistryDataConverter.ParseKind(kind);
+            if (!Enum.IsDefined(typeof(Microsoft.Win32.RegistryValueKind), type)
+                || type == Microsoft.Win32.RegistryValueKind.Unknown || type == Microsoft.Win32.RegistryValueKind.None
+                || (kind != null && !string.Equals(type.ToString(), kind, StringComparison.OrdinalIgnoreCase)))
+                return false;
+            if (type != Microsoft.Win32.RegistryValueKind.DWord && type != Microsoft.Win32.RegistryValueKind.QWord
+                && type != Microsoft.Win32.RegistryValueKind.Binary) return true;
+            try
+            {
+                var raw = RegistryDataConverter.Decode(data, type);
+                return string.Equals(RegistryDataConverter.Encode(raw, type), data, StringComparison.Ordinal);
+            }
+            catch (Exception ex) when (ex is FormatException || ex is OverflowException) { return false; }
+        }
+
+        private static bool SatisfiesPattern(CustomRegistryRule rule, string data)
+        {
+            return Regex.IsMatch(data ?? string.Empty, rule.ExpectedData, RegexOptions.IgnoreCase,
+                TimeSpan.FromSeconds(1));
+        }
+
+        private bool CannotRestore(CustomRegistryRule rule, RegistryValueData current,
+            ChangeOrigin origin, string reason)
+        {
+            if (_ctx.Settings?.MonitoringEnabled == false) return true;
+            _ctx.WriteLog(rule, current.KeyPath, current.Name, current.Data, null,
+                RuleAction.Restore.ToString(), "failed", origin, reason);
+            return false;
         }
 
         private static bool MatchesExpected(CustomRegistryRule rule, RegistryValueData value)
@@ -235,9 +364,7 @@ namespace EverDefault.Service.Modules
                 case ValueMatchType.Contains:
                     return (value.Data ?? string.Empty).IndexOf(expected, StringComparison.OrdinalIgnoreCase) >= 0;
                 case ValueMatchType.Regex:
-                    return System.Text.RegularExpressions.Regex.IsMatch(
-                        value.Data ?? string.Empty, expected,
-                        System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                    return SatisfiesPattern(rule, value.Data);
                 default:
                     return true;
             }
@@ -251,9 +378,9 @@ namespace EverDefault.Service.Modules
             ChangeOrigin origin,
             string reason)
         {
-            var action = rule.OnMismatch != RuleAction.Restore ? rule.OnMismatch : baseRule.Action;
+            var action = EffectiveAction(rule);
 
-            if (_ctx.Settings != null && !_ctx.Settings.MonitoringEnabled)
+            if (_ctx.Settings?.MonitoringEnabled == false)
                 return true;
 
             try

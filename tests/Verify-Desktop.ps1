@@ -18,6 +18,7 @@ try {
         'SerializationContractTests',
         'RuleCatalogImmutabilityTests',
         'ServiceExecutionTests',
+        'ServicePreferenceTests',
         'ServiceSchedulingTests',
         'ServiceWatchDispatchTests',
         'RuleConflictDetectorTests',

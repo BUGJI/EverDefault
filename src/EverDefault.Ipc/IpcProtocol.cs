@@ -100,6 +100,9 @@ namespace EverDefault.Ipc
 
         /// <summary>Changes on clear, even if the next append reuses the previous last ID.</summary>
         public int LogGeneration { get; set; }
+
+        /// <summary>Force a full list refresh when retention removed rows but kept the newest ID.</summary>
+        public int LogRetentionRevision { get; set; }
     }
 
     /// <summary>One "This PC" / Desktop namespace item discovered by the service.</summary>

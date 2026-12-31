@@ -681,7 +681,12 @@ namespace EverDefault.App
                 return;
             }
 
-            var window = new RuleEditorWindow(this, row.Rule.Module, row.Rule) { Owner = this };
+            var window = new RuleEditorWindow(this, row.Rule.Module, row.Rule)
+            {
+                Owner = this,
+                ExistingStillCurrent = () => RuleDraft.StillCurrent(row.Rule,
+                    RuleDraft.FindRow(_lastSnapshot?.Rules, row.Rule.Id)?.Rule, _serviceRunning)
+            };
             if (window.ShowDialog() != true || window.Rules == null || window.Rules.Count == 0)
                 return;
 

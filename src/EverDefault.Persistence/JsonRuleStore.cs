@@ -13,6 +13,7 @@ namespace EverDefault.Persistence
         private readonly string _path;
         private List<RuleBase> _cache;
         private List<RuleBase> _ordered;
+        private bool _staging;
 
         public JsonRuleStore(string path)
         {
@@ -123,9 +124,52 @@ namespace EverDefault.Persistence
             return _cache;
         }
 
+        // The service edits both stores synchronously in this lock order. Staging
+        // keeps readers from seeing an uncommitted list and defers disk writes.
+        internal void CommitWith(JsonBaselineStore baselines, Action editRules, Action editBaselines)
+        {
+            lock (_sync)
+            {
+                if (_staging) throw new InvalidOperationException("Nested rules transaction.");
+                RuleFilePair.RequireClean(_path);
+                var original = Load();
+                var ordered = _ordered;
+                _staging = true;
+                try
+                {
+                    baselines.Stage(() =>
+                    {
+                        editRules();
+                        editBaselines();
+                    }, (baselinePath, rows) =>
+                    {
+                        if (ReferenceEquals(original, _cache))
+                        {
+                            if (rows != null) JsonFile.Write(baselinePath, rows);
+                        }
+                        else if (rows == null)
+                            JsonFile.Write(_path, _cache);
+                        else
+                            RuleFilePair.Commit(_path, _cache, baselinePath, rows);
+                    });
+                }
+                catch
+                {
+                    _cache = original;
+                    _ordered = ordered;
+                    throw;
+                }
+                finally { _staging = false; }
+            }
+        }
+
         private void Save(List<RuleBase> list)
         {
-            JsonFile.Write(_path, list);
+            if (!_staging)
+            {
+                RuleFilePair.RequireClean(_path);
+                JsonFile.Write(_path, list);
+            }
             _cache = list;
             _ordered = null;
         }

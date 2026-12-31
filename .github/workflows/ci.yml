@@ -26,3 +26,7 @@ jobs:
 
       - name: Build solution
         run: dotnet build EverDefault.slnx -c Release -v minimal
+
+      - name: Run isolated desktop regression tests and WPF checks
+        shell: pwsh
+        run: ./tests/Verify-Desktop.ps1 -SkipBuild

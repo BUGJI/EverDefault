@@ -19,6 +19,8 @@ namespace EverDefault.Persistence
     {
         private const int HardMaxEntries = 10000;
         private const int CompactionBatch = 256;
+        private const int MaxRecordChars = 16 * 1024 * 1024;
+        private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
 
         private static readonly JsonSerializerSettings LineSettings = new JsonSerializerSettings
         {
@@ -34,7 +36,8 @@ namespace EverDefault.Persistence
         private List<ChangeLogEntry> _cache;
         private long _lastId;
         private bool _needsSeparator;
-        private StreamWriter _writer;
+        private bool _preserveOnRewrite;
+        private FileStream _writer;
 
         public JsonChangeLogStore(string path)
         {
@@ -79,11 +82,22 @@ namespace EverDefault.Persistence
             lock (_sync)
             {
                 var list = Load();
+                if (_lastId == long.MaxValue)
+                {
+                    // A long-running process can reach the limit after startup.
+                    list = list.Select(Copy).ToList();
+                    for (int i = 0; i < list.Count; i++) list[i].Id = i + 1;
+                    Rewrite(list);
+                }
                 stored.Id = checked(_lastId + 1);
                 if (stored.Utc == default(DateTime))
                     stored.Utc = DateTime.UtcNow;
                 else if (stored.Utc.Kind == DateTimeKind.Local)
                     stored.Utc = stored.Utc.ToUniversalTime();
+
+                var json = JsonConvert.SerializeObject(stored, Formatting.None, LineSettings);
+                if (json.Length > MaxRecordChars)
+                    throw new InvalidDataException("Log entry exceeds the maximum recoverable line length.");
 
                 // Compact with the new entry in a single replacement. A failed rewrite
                 // cannot report an append failure after its record was already durable.
@@ -95,7 +109,7 @@ namespace EverDefault.Persistence
                 }
                 else
                 {
-                    AppendLine(stored);
+                    AppendLine(json);
                     list.Add(stored);
                 }
                 _lastId = stored.Id;
@@ -194,6 +208,7 @@ namespace EverDefault.Persistence
                 _cache = new List<ChangeLogEntry>();
                 _lastId = 0;
                 _needsSeparator = false;
+                _preserveOnRewrite = false;
             }
         }
 
@@ -218,39 +233,30 @@ namespace EverDefault.Persistence
 
         private List<ChangeLogEntry> Load()
         {
-            if (_cache != null)
-                return _cache;
+            if (_cache != null) return _cache;
 
-            var list = new List<ChangeLogEntry>();
+            var replay = new Replay();
             bool legacy = false;
             bool transcode = false;
             try
             {
                 using (var stream = new FileStream(_path, FileMode.Open, FileAccess.Read, FileShare.Read))
-                using (var reader = new StreamReader(stream, Encoding.UTF8, true))
                 {
-                    // Appending UTF-8 to an older UTF-16 log would break all future reads.
-                    while (reader.Peek() >= 0 && char.IsWhiteSpace((char)reader.Peek()))
-                        reader.Read();
-                    legacy = reader.Peek() == '[';
-                    transcode = reader.CurrentEncoding.CodePage != Encoding.UTF8.CodePage;
-                    if (!legacy)
+                    // Preserve support for BOM-marked UTF-16/32. For UTF-8, use an
+                    // invalid raw JSON character to isolate a bad byte to its line.
+                    var encoding = Encoding.GetEncoding(Encoding.UTF8.CodePage,
+                        EncoderFallback.ExceptionFallback, new DecoderReplacementFallback("\u001a"));
+                    using (var reader = new StreamReader(stream, encoding, true))
                     {
-                        string line;
-                        while ((line = reader.ReadLine()) != null)
-                        {
-                            if (string.IsNullOrWhiteSpace(line)) continue;
-                            try
-                            {
-                                var row = JsonConvert.DeserializeObject<ChangeLogEntry>(line, LineSettings);
-                                if (row != null) list.Add(row);
-                            }
-                            catch (JsonException)
-                            {
-                                // A damaged line does not invalidate the surrounding records.
-                            }
-                        }
-                        if (!transcode && stream.Length != 0)
+                        while (reader.Peek() >= 0 && char.IsWhiteSpace((char)reader.Peek()))
+                            reader.Read();
+                        legacy = reader.Peek() == '[';
+                        transcode = reader.CurrentEncoding.CodePage != Encoding.UTF8.CodePage;
+                        if (legacy)
+                            replay.ReadArray(reader);
+                        else
+                            replay.ReadLines(reader);
+                        if (!transcode && !legacy && stream.Length != 0)
                         {
                             stream.Seek(-1, SeekOrigin.End);
                             _needsSeparator = stream.ReadByte() != '\n';
@@ -261,21 +267,8 @@ namespace EverDefault.Persistence
             catch (FileNotFoundException) { }
             catch (DirectoryNotFoundException) { }
 
-            if (legacy)
-            {
-                list = JsonFile.Read<List<ChangeLogEntry>>(_path) ?? list;
-                list.RemoveAll(item => item == null);
-            }
-
-            // Most logs already have increasing IDs. Only sort out-of-order
-            // input, preserving file order for duplicate and missing IDs.
-            for (int i = 1; i < list.Count; i++)
-                if (list[i].Id < list[i - 1].Id)
-                {
-                    list = list.OrderBy(entry => entry.Id).ToList();
-                    break;
-                }
-
+            var list = replay.Finish();
+            _preserveOnRewrite = replay.Incomplete;
             long previous = 0;
             bool reindex = list.Count > 0 && list[list.Count - 1].Id >= long.MaxValue - list.Count - HardMaxEntries;
             foreach (var entry in list)
@@ -296,6 +289,152 @@ namespace EverDefault.Persistence
             return _cache;
         }
 
+        /// <summary>
+        /// Replay has a bounded working set even if an interrupted write left a
+        /// huge unterminated line. Keep the original file until an atomic rewrite
+        /// can archive it. A normal, complete JSONL log is never rewritten on read.
+        /// </summary>
+        private sealed class Replay
+        {
+            private const int Window = HardMaxEntries + CompactionBatch;
+            private const int MaxTextChars = 32 * 1024 * 1024;
+            private List<ChangeLogEntry> _rows = new List<ChangeLogEntry>();
+            private long _textChars;
+            private bool _unordered;
+            public bool Incomplete { get; private set; }
+
+            public void ReadLines(TextReader reader)
+            {
+                var buffer = new char[8192];
+                var line = new StringBuilder();
+                bool skip = false;
+                int count;
+                while ((count = reader.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    int start = 0;
+                    for (int i = 0; i <= count; i++)
+                    {
+                        if (i < count && buffer[i] != '\n' && buffer[i] != '\r') continue;
+                        if (!skip && line.Length + i - start > MaxRecordChars)
+                        {
+                            Incomplete = skip = true;
+                            line = new StringBuilder();
+                        }
+                        if (!skip) line.Append(buffer, start, i - start);
+                        if (i == count) break;
+                        if (line.Length != 0) ReadLine(line.ToString());
+                        if (line.Capacity > 65536) line = new StringBuilder();
+                        else line.Clear();
+                        skip = false;
+                        start = i + 1;
+                    }
+                }
+                if (line.Length != 0) ReadLine(line.ToString());
+            }
+
+            private void ReadLine(string text)
+            {
+                if (string.IsNullOrWhiteSpace(text)) return;
+                if (text.IndexOf('\u001a') >= 0 || text.IndexOf('\0') >= 0) { Incomplete = true; return; }
+                try { Add(JsonConvert.DeserializeObject<ChangeLogEntry>(text, LineSettings)); }
+                catch (JsonException) { Incomplete = true; }
+            }
+
+            public void ReadArray(TextReader reader)
+            {
+                // Deserialize one record at a time so a truncated last item cannot
+                // invalidate earlier records. Also accept old [] + JSONL files.
+                var input = new RecordReader(reader);
+                using (var json = new JsonTextReader(input) { SupportMultipleContent = true })
+                {
+                    var serializer = JsonSerializer.Create(LineSettings);
+                    bool inside = false;
+                    try
+                    {
+                        while (json.Read())
+                        {
+                            if (json.TokenType == JsonToken.StartArray && !inside)
+                                inside = true;
+                            else if (json.TokenType == JsonToken.EndArray && inside)
+                                inside = false;
+                            else if (json.TokenType == JsonToken.StartObject)
+                                Add(serializer.Deserialize<ChangeLogEntry>(json));
+                            else if (json.TokenType != JsonToken.Null && json.TokenType != JsonToken.Comment)
+                            {
+                                Incomplete = true;
+                                return;
+                            }
+                            input.ResetLimit();
+                        }
+                        if (inside) Incomplete = true;
+                    }
+                    catch (JsonException) { Incomplete = true; }
+                    catch (InvalidDataException) { Incomplete = true; }
+                }
+            }
+
+            private void Add(ChangeLogEntry row)
+            {
+                if (row == null) return;
+                if (_rows.Count > 0 && row.Id < _rows[_rows.Count - 1].Id) _unordered = true;
+                _rows.Add(row);
+                _textChars += TextSize(row);
+                // Batch the count-based eviction instead of shifting the list for every line.
+                if (_rows.Count >= 2 * Window || _textChars > MaxTextChars) Finish();
+            }
+
+            private static long TextSize(ChangeLogEntry row)
+            {
+                return (long)(row.Message?.Length ?? 0) + (row.KeyPath?.Length ?? 0) +
+                    (row.ValueName?.Length ?? 0) + (row.OldData?.Length ?? 0) +
+                    (row.NewData?.Length ?? 0) + (row.Action?.Length ?? 0) + (row.Result?.Length ?? 0);
+            }
+
+            public List<ChangeLogEntry> Finish()
+            {
+                if (_unordered)
+                {
+                    _rows = _rows.OrderBy(row => row.Id).ToList();
+                    _unordered = false;
+                }
+                int remove = 0;
+                while (remove < _rows.Count && (_rows.Count - remove > Window || _textChars > MaxTextChars))
+                    _textChars -= TextSize(_rows[remove++]);
+                if (remove > 0)
+                {
+                    _rows.RemoveRange(0, remove);
+                    Incomplete = true;
+                }
+                return _rows;
+            }
+
+            // JsonTextReader buffers ahead. Allow one extra chunk at a boundary,
+            // but never let an unterminated string grow with the entire legacy file.
+            private sealed class RecordReader : TextReader
+            {
+                private readonly TextReader _reader;
+                private int _remaining;
+                public RecordReader(TextReader reader) { _reader = reader; ResetLimit(); }
+                public void ResetLimit() { _remaining = MaxRecordChars + 4096; }
+                public override int Read(char[] buffer, int index, int count)
+                {
+                    if (_remaining == 0) throw new InvalidDataException("Log record too long.");
+                    int read = _reader.Read(buffer, index, Math.Min(4096, Math.Min(count, _remaining)));
+                    // A permissive JSON parser can accept raw control characters in
+                    // a string. Expose only the intact prefix before a decoding error.
+                    var bad = Array.IndexOf(buffer, '\u001a', index, read);
+                    if (bad >= 0)
+                    {
+                        _remaining = 0;
+                        if (bad == index) throw new InvalidDataException("Invalid log encoding.");
+                        return bad - index;
+                    }
+                    _remaining -= read;
+                    return read;
+                }
+            }
+        }
+
         private static int LowerBound(List<ChangeLogEntry> list, long afterId)
         {
             var low = 0;
@@ -312,27 +451,34 @@ namespace EverDefault.Persistence
             return low;
         }
 
-        private void AppendLine(ChangeLogEntry entry)
+        private void AppendLine(string json)
         {
-            var json = JsonConvert.SerializeObject(entry, Formatting.None, LineSettings);
+            var bytes = Utf8.GetBytes((_needsSeparator ? Environment.NewLine : "") + json + Environment.NewLine);
             if (_writer == null)
             {
                 var directory = Path.GetDirectoryName(_path);
                 if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
-                _writer = new StreamWriter(_path, true, new UTF8Encoding(false));
+                _writer = new FileStream(_path, FileMode.Append, FileAccess.Write, FileShare.Read);
             }
 
+            long start = _writer.Position;
             try
             {
-                if (_needsSeparator) _writer.WriteLine();
-                _writer.WriteLine(json);
+                _writer.Write(bytes, 0, bytes.Length);
                 _writer.Flush();
                 _needsSeparator = false;
             }
             catch (IOException)
             {
-                // A partial line must not swallow the next successful append.
-                _needsSeparator = true;
+                // Do not publish a failed record. Roll back a short write while
+                // holding the writer handle. If that fails, isolate the partial
+                // line on retry and archive the original before any replacement.
+                try { _writer.SetLength(start); }
+                catch (IOException)
+                {
+                    _needsSeparator = true;
+                    _preserveOnRewrite = true;
+                }
                 try { CloseWriter(); }
                 catch (IOException) { }
                 throw;
@@ -357,7 +503,8 @@ namespace EverDefault.Persistence
                     serializer.Serialize(writer, row);
                     writer.WriteLine();
                 }
-            });
+            }, _preserveOnRewrite);
+            _preserveOnRewrite = false;
             _needsSeparator = false;
             _cache = list;
             _lastId = list.Count == 0 ? 0 : list[list.Count - 1].Id;

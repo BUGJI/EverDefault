@@ -21,6 +21,7 @@ namespace EverDefault.App.Services
         private int _revision;
         private long _lastId;
         private int _logGeneration;
+        private int _logRetentionRevision;
         private DateTime _startedUtc;
         private bool _loaded;
 
@@ -47,7 +48,10 @@ namespace EverDefault.App.Services
             if (changed)
             {
                 var result = Read(_send(IpcProtocol.CommandGetRules, null), RuleCodec.DeserializeObject<RuleListResult>);
-                if (result?.Rules == null || result.Rules.Any(rule => rule == null))
+                if (result?.Rules == null || result.Rules.Any(rule => rule == null) ||
+                    (result.StartedUtc != default(DateTime) && result.StartedUtc != status.StartedUtc) ||
+                    (result.RulesRevision != 0 && result.RulesRevision != status.RulesRevision) ||
+                    (status.RuleCount > 0 && result.Rules.Count != status.RuleCount))
                     return new RefreshSnapshot { RulesUnavailable = true, StatusError = "暂时无法同步后台规则，正在重试。" };
 
                 _ruleMap = new Dictionary<Guid, RuleBase>(result.Rules.Count);
@@ -62,19 +66,21 @@ namespace EverDefault.App.Services
                 _revision = status.RulesRevision;
             }
 
-            var cleared = !restart && (_logGeneration != status.LogGeneration || status.LogLastId < _lastId);
-            if (restart || cleared)
+            var trimmed = !restart && _logRetentionRevision != status.LogRetentionRevision;
+            var cleared = !restart && (_logGeneration != status.LogGeneration ||
+                                        (!trimmed && status.LogLastId < _lastId));
+            if (restart || cleared || trimmed)
             {
                 _entries = null;
-                _logs = null;
+                _logs = trimmed ? new List<ActivityItem>() : null;
                 _lastId = 0;
                 _logGeneration = status.LogGeneration;
+                _logRetentionRevision = status.LogRetentionRevision;
             }
 
-            var full = _entries == null || !revisioned || status.LogLastId < _lastId ||
-                       status.LogLastId - _lastId >= LogPageSize;
+            var full = _entries == null || !revisioned || status.LogLastId - _lastId >= LogPageSize;
             var refresh = full || status.LogLastId > _lastId;
-            var success = !refresh || LoadLog(full, changed);
+            var success = !refresh || LoadLog(full, changed, status.LogLastId);
             if (changed && _entries != null && (!refresh || !success))
                 _logs = _entries.ConvertAll(entry => ActivityFactory.BuildItem(entry, _ruleMap));
 
@@ -85,7 +91,7 @@ namespace EverDefault.App.Services
                 ServiceRunning = true, Status = status, NewSession = restart,
                 Rules = _rules, RulesChanged = changed, Conflicts = _conflicts,
                 ConflictingRuleIds = _conflictingIds, Logs = _logs,
-                LogsChanged = restart || cleared || changed || refresh && success,
+                LogsChanged = restart || cleared || trimmed || changed || refresh && success,
                 LogReset = cleared,
                 LogUnavailable = !success
             };
@@ -105,7 +111,7 @@ namespace EverDefault.App.Services
             return Read(response, PipeJson.Deserialize<LogPage>);
         }
 
-        private bool LoadLog(bool full, bool rebuild)
+        private bool LoadLog(bool full, bool rebuild, long expectedLast)
         {
             var page = Page(full ? (long?)null : _lastId);
             if (!full && !Contiguous(page))
@@ -121,6 +127,11 @@ namespace EverDefault.App.Services
             var entries = page.Entries;
             if (full)
             {
+                // A missing or incomplete response must not silently replace a valid
+                // window or advance the cursor past entries the UI has never seen.
+                var newest = entries.Count == 0 ? 0 : entries[0].Id;
+                if (newest < expectedLast || (entries.Count != 0 && entries[entries.Count - 1].Id <= 0))
+                    return false;
                 for (int i = 1; i < entries.Count; i++)
                     if (entries[i].Id >= entries[i - 1].Id) return false;
             }

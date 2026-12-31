@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <InternalsVisibleTo Include="EverDefault.Tests" />
+    <InternalsVisibleTo Include="EverDefault.Service" />
     <ProjectReference Include="..\EverDefault.Core\EverDefault.Core.csproj" />
     <ProjectReference Include="..\EverDefault.Serialization\EverDefault.Serialization.csproj" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />

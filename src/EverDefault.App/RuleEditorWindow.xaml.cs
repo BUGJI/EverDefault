@@ -63,6 +63,9 @@ namespace EverDefault.App
         /// <summary>The rules the user confirmed.</summary>
         public List<RuleBase> Rules { get; private set; }
 
+        // The owner may receive a replacement rule while the modal editor is open.
+        internal Func<bool> ExistingStillCurrent { get; set; }
+
         private void SelectAdvanced()
         {
             AdvancedTab.IsEnabled = true;
@@ -135,6 +138,12 @@ namespace EverDefault.App
 
         private void OnSave(object sender, RoutedEventArgs e)
         {
+            if (_existing != null && ExistingStillCurrent != null && !ExistingStillCurrent())
+            {
+                ErrorText.Text = "后台已断开或此规则已变更，未覆盖。请保留需要的修改，核对最新规则后再编辑。";
+                return;
+            }
+
             string error;
             List<RuleBase> rules;
 

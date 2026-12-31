@@ -20,6 +20,8 @@ namespace EverDefault.Tests
         private readonly StatusPollingService _poll;
         private int _reads;
         private bool _rulesOffline;
+        private int _wireRevision;
+        private DateTime _wireStartedUtc;
         private Func<long?, IpcResponse> _page;
 
         public PollingTests()
@@ -37,7 +39,10 @@ namespace EverDefault.Tests
                 case IpcProtocol.CommandGetRules:
                     _reads++;
                     if (_rulesOffline) return IpcResponse.Fail("offline");
-                    return IpcResponse.Ok(RuleCodec.SerializeObject(new RuleListResult { Rules = { _rule } }));
+                    return IpcResponse.Ok(RuleCodec.SerializeObject(new RuleListResult
+                    {
+                        Rules = { _rule }, RulesRevision = _wireRevision, StartedUtc = _wireStartedUtc
+                    }));
                 case IpcProtocol.CommandGetLog:
                     var query = (LogQuery)request;
                     Assert.Equal(500, query.Max);
@@ -65,6 +70,67 @@ namespace EverDefault.Tests
             _status.LogLastId = id;
             _page = after => Page(id);
             return _poll.Fetch();
+        }
+
+        [Fact]
+        public void MismatchedRuleResponsesAreNeverCachedAsCurrent()
+        {
+            Initial();
+            _status.RulesRevision++;
+            _wireRevision = _status.RulesRevision - 1;
+            Assert.True(_poll.Fetch().RulesUnavailable);
+            _wireRevision = _status.RulesRevision;
+            _wireStartedUtc = _status.StartedUtc.AddHours(1);
+            Assert.True(_poll.Fetch().RulesUnavailable);
+            _wireStartedUtc = _status.StartedUtc;
+            _rule.Name = "current";
+            var current = _poll.Fetch();
+            Assert.True(current.ServiceRunning);
+            Assert.Equal("current", current.Rules.Single().Rule.Name);
+            Assert.Equal(4, _reads);
+        }
+
+        [Fact]
+        public void RetentionRefreshesRowsWithUnchangedLastIdWithoutReplayingAlerts()
+        {
+            _status.LogLastId = 3;
+            _page = after => Page(3, 2, 1);
+            var first = _poll.Fetch();
+            Assert.Equal(3, first.Logs.Count);
+            _status.LogRetentionRevision++;
+            _page = after => Page(3);
+            var current = _poll.Fetch();
+            Assert.True(current.LogsChanged);
+            Assert.False(current.LogReset);
+            Assert.Equal(3L, Assert.Single(current.Logs).Id);
+            Assert.Equal(new long?[] { null, null }, _queries);
+            Assert.False(_poll.Fetch().LogsChanged);
+        }
+
+        [Fact]
+        public void UnavailableRetentionRefreshCannotExposeRemovedRows()
+        {
+            Initial();
+            _status.LogRetentionRevision++;
+            _page = after => IpcResponse.Fail("offline");
+            var offline = _poll.Fetch();
+            Assert.True(offline.LogUnavailable);
+            Assert.Empty(offline.Logs);
+            _page = after => Page(1);
+            Assert.Single(_poll.Fetch().Logs);
+        }
+
+        [Fact]
+        public void IncompleteFullPageDoesNotReplaceGoodRows()
+        {
+            var first = Initial();
+            _status.LogLastId = 501;
+            _page = after => IpcResponse.Ok("{}");
+            var offline = _poll.Fetch();
+            Assert.True(offline.LogUnavailable);
+            Assert.Same(first.Logs, offline.Logs);
+            _page = after => Page(501, 500);
+            Assert.Equal(501L, _poll.Fetch().Logs.First().Id);
         }
 
         [Fact]

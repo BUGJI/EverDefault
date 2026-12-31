@@ -1,6 +1,6 @@
 # EverDefault 2.x 桌面端改进与验收
 
-本次以 `5f3069c` 为对照。下面列出 100 项用户可观察的改进或可核对的实现变化。表中给出自动化测试名或建议的手动检查步骤。手动步骤供维护者复核，未全部执行。
+第一轮以 `5f3069c` 为对照，后续检查基于合并后的 `c71fcfa`。文末保留第一轮的 100 项清单。表中给出自动化测试名或建议的手动检查步骤。手动步骤供维护者复核，未全部执行。
 
 ## 新旧版本对照
 
@@ -15,39 +15,55 @@
 
 ## 在 Windows 上复核
 
-使用支持 `.slnx` 的 .NET SDK 和 .NET Framework 4.8，在仓库根目录的 PowerShell 执行以下命令。本次验证使用 Release 配置。筛选后的 xUnit 测试共 227 例，覆盖原有的 64 例和新增的 163 例。独立 WPF 程序加载编译后的控件，完成 17 项检查。它使用内存中的模拟后台，禁用 Dispatcher 事件处理，不进入生产启动流程。
+使用支持 `.slnx` 的 .NET SDK 和 .NET Framework 4.8，在仓库根目录执行以下命令。脚本用 Release 构建解决方案，运行隔离用例，核对每一组都确实执行，然后加载已编译的 WPF 控件。控件检查使用内存中的模拟后台，禁用 Dispatcher 消息处理，不进入正式启动流程。
 
 ```powershell
-dotnet build EverDefault.slnx -c Release
-$classes = @(
-    '.JsonRuleStoreTests',
-    '.JsonBaselineStoreTests',
-    '.JsonChangeLogStoreTests',
-    '.JsonSettingsStoreTests',
-    '.SerializationContractTests',
-    '.RuleCatalogImmutabilityTests',
-    '.RuleConflictDetectorTests',
-    '.PipeFramingTests',
-    '.WildcardTests',
-    '.DefaultAppRuleGrouperTests',
-    '.Desktop',
-    '.EditorFlow',
-    '.StorageReliability',
-    '.Polling',
-    '.Notification',
-    '.UpdateCheck'
-)
-$filter = ($classes | ForEach-Object { "FullyQualifiedName~$_" }) -join '|'
-dotnet test tests/EverDefault.Tests -c Release --no-build --filter $filter
-dotnet run --project tests/EverDefault.DesktopSmoke -c Release
+./tests/Verify-Desktop.ps1
 ```
+
+本轮在 Windows 上通过了 281 个 xUnit 用例（上一轮 227 个，本轮新增 54 个），以及 20 项离屏 WPF 控件检查（本轮新增 3 项）。
+
+## 追加的可靠性检查
+
+| 故障场景 | 预期行为 | 复核位置 |
+| --- | --- | --- |
+| 12 个客户端持有同一份旧设置，同时保存不同修改 | 新版后台只接受其中一次，其他请求返回冲突，界面保留草稿。重试先读取最新值 | `DesktopConcurrencyTests`、`DesktopSettingsWriteTests`、`TestSettings` |
+| 规则重载期间查询状态、重载异常，或者在两次读取之间服务发生切换 | 版本号和规则同时发布，拒绝将不匹配的结果缓存在当前版本 | `InFlightRebuildKeepsPreviousRevisionUntilPublication`、`MismatchedRuleResponsesAreNeverCachedAsCurrent` |
+| 新建规则保存成功但未收到回复，确认期间后台改动目标 | 草稿沿用原编号，重试时先核对已提交的规则。已知目标发生变化时中止覆盖 | `EditorFlowReliabilityTests` |
+| 保留期清理了部分日志，最新一条编号未变 | 刷新活动列表，清除过期的导出内容，不把历史当成新通知 | `RetentionRefreshesRowsWithUnchangedLastIdWithoutReplayingAlerts`、`TestActivity` |
+| 旧日志数组截断、单行损坏或超长，备份目录混入无关文件 | 恢复能读取的记录，首次重写时留存原件，跳过无关文件 | `StorageReliabilityRecoveryTests` |
+| 两份配置的写入被打断、回退副本损坏或文件已被手动编辑 | 重启时恢复一致的文件对，无法判定时保留现场并停止加载 | `StorageReliabilityPairTests` |
+
+### 两份配置如何恢复
+
+`JsonRuleStore` 和 `JsonBaselineStore` 同时有变更时先暂存两份内容。后台写入 `rules.json.pending`，按顺序替换规则和基线文件，最后清理临时内容。恢复时只使用程序指定的文件路径和本次操作的编号，通过文件摘要核对前后内容。单文件修改仍走单文件替换。
+
+独立进程试验使用同一套临时目录，写入进程在指定步骤退出。第二个进程只使用磁盘上的文件进行恢复。
+
+| 写入进程退出的位置 | 恢复后的规则 | 恢复后的基线 |
+| --- | --- | --- |
+| 已暂存，未替换 | 旧 | 旧 |
+| 只替换了规则 | 旧 | 旧 |
+| 已替换两份，未清理标志 | 新 | 新 |
+
+保留的 `.pending` 和 `.prev` 文件可能用于恢复。遇到内容不匹配时应先复制整个数据目录，核对两份配置和恢复文件。不要单独删除标志来跳过检查。两份配置均可识别时，重复执行恢复不改变结果。
+
+### 状态查询的内存分配
+
+在 Windows、.NET Framework 4.8 和 Release 下使用预先构造的 `NameSpaceRule` 列表，预热后对同一份 `RuleCatalogSnapshot` 分三轮比较 `Rules.Count` 与 `RuleCount`。以 `GC.GetAllocatedBytesForCurrentThread()` 的差值除以调用次数，取三轮中位数。此处仅测读取数量，未涵盖整次 IPC、监控或渲染。
+
+| 规则数 | 每轮读取次数 | 原实现每次分配 | 新实现每次分配 |
+| ---: | ---: | ---: | ---: |
+| 6 条 | 10,000 | 1,552 B | 0 B |
+| 1,000 条 | 300 | 232,680 B | 0 B |
+| 10,000 条 | 40 | 约 2.42 MB | 0 B |
 
 ## 验证边界
 
-- 构建、模拟 IPC、临时文件和离屏控件测试不涵盖真实注册表操作、安装和切换服务、系统默认应用写回或真实托盘点击。未对所有功能做端到端验收。
-- 规则和基线各自原子替换。第二次写入失败时尝试恢复旧规则。断电或磁盘持续拒写仍可能使两个文件不同步。
-- 设置保存前重新获取最新值并合并修改。在读取与提交之间，多个客户端同时写入仍可能冲突。
-- 新增的 `ServiceStatus.LogGeneration` 由服务在清空日志后更新。旧服务没有这个字段，清空后立刻复用相同编号的情况需要同步更新服务端才能可靠识别。自定义 `IBaselineStore` 实现需要提供 `CancelBatch()`。
+- 没有操作真实注册表、安装或切换服务、改写系统默认应用、实际点击托盘。跨进程试验没有模拟物理断电、磁盘永久故障或独立后台同时写同一个数据目录。
+- 设置冲突检测、日志清空和保留期变化的可靠识别需要界面和后台一起更新。旧版设置请求仍可提交，缺少条件校验。规则编辑时的复核依赖最新已收到的快照，无法消除所有外部并发写入。
+- 日志启动回放最多保留 10,256 条及约 3,355 万个文本字符。单条超过 1,677 万字符时会跳过，损坏的旧数组只恢复首个错误前的完整部分。发生不完整回放时，重写会在同目录保留 `.recovery-*` 原件，额外占用磁盘空间。归档可能含历史活动，清空当前日志不会清理这些归档。
+- 现有的自定义 `IBaselineStore` 可以继续使用。需要撤销批次时可实现可选的 `ICancelableBaselineStore`。双文件启动恢复只适用于内置 JSON 存储。
 
 ## 后台状态、活动通知与退出
 

@@ -281,15 +281,22 @@ namespace EverDefault.App
             if (item == null || item.Rules.Count == 0)
                 return;
 
-            var window = new RuleEditorWindow(_host, item.Module, item.Rules[0])
+            var target = item.Rules[0];
+            var window = new RuleEditorWindow(_host, item.Module, target)
             {
-                Owner = Window.GetWindow(this)
+                Owner = Window.GetWindow(this),
+                ExistingStillCurrent = () => IsCurrent(target)
             };
 
             if (window.ShowDialog() != true || window.Rules == null || window.Rules.Count == 0)
                 return;
 
             await SaveRules(window.Rules, "已更新保护。", apply: true);
+        }
+
+        private bool IsCurrent(RuleBase target)
+        {
+            return RuleDraft.StillCurrent(target, RuleDraft.FindRow(_lastRules, target.Id)?.Rule, _serviceRunning);
         }
 
         private async void OnPauseItemFor(object sender, RoutedEventArgs e)
@@ -374,6 +381,12 @@ namespace EverDefault.App
             if (!_host.Confirm("删除保护「" + item.Title + "」？\n之后其他程序修改它时不会再被改回。",
                     "删除保护", true))
                 return;
+
+            if (!item.Rules.All(IsCurrent))
+            {
+                _host.ShowWarning("保护项在确认期间发生变化，未删除。请核对最新内容后重试。");
+                return;
+            }
 
             var ids = item.Rules.Select(r => r.Id.ToString()).ToList();
             var response = await _host.SendAsync(IpcProtocol.CommandDeleteRules, ids);

@@ -28,7 +28,11 @@ namespace EverDefault.Core.Storage
         void BeginBatch();
 
         void EndBatch();
+    }
 
+    /// <summary>Optional rollback support. Legacy stores keep the original batch contract.</summary>
+    public interface ICancelableBaselineStore : IBaselineStore
+    {
         /// <summary>Abandons all uncommitted changes in the current batch.</summary>
         void CancelBatch();
     }

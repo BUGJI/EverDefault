@@ -24,7 +24,6 @@ namespace EverDefault.App
         private bool _suppressName;
         private bool _loading;
         private bool _dirty;
-        private bool _isNew;
         private bool _inlineMode;
         private bool _embedded;
         private bool _serviceAvailable;
@@ -95,6 +94,11 @@ namespace EverDefault.App
 
         public event EventHandler ResetRequested;
 
+        internal NewRuleDraft NewDraft { get; private set; }
+
+        // A navigation reset may replace the form while its previous save is pending.
+        internal int DraftVersion { get; private set; }
+
         public Guid? EditingId
         {
             get { return _editingId; }
@@ -107,12 +111,12 @@ namespace EverDefault.App
 
         public bool IsNewDraft
         {
-            get { return _isNew; }
+            get { return NewDraft != null; }
         }
 
         public bool HasDraft
         {
-            get { return _isNew || _editingId.HasValue; }
+            get { return IsNewDraft || _editingId.HasValue; }
         }
 
         internal bool BasedOn(RuleBase rule)
@@ -196,7 +200,7 @@ namespace EverDefault.App
                 ResetFields();
                 _editingId = null;
                 _editingBase = null;
-                _isNew = true;
+                NewDraft = new NewRuleDraft();
                 _nameTouched = false;
             }
             finally
@@ -222,7 +226,7 @@ namespace EverDefault.App
                 ResetFields();
                 _editingId = null;
                 _editingBase = null;
-                _isNew = false;
+                NewDraft = null;
                 _nameTouched = false;
             }
             finally
@@ -275,7 +279,7 @@ namespace EverDefault.App
 
             _editingId = rule.Id;
             _editingBase = rule;
-            _isNew = false;
+            NewDraft = null;
             _lastSuggestion = ComputeSuggestion();
             _nameTouched = true;
             MarkClean();
@@ -285,6 +289,7 @@ namespace EverDefault.App
 
         private void ResetFields()
         {
+            DraftVersion++;
             ClearStatus();
             FormScroll.ScrollToTop();
             NameBox.Text = string.Empty;
@@ -338,7 +343,7 @@ namespace EverDefault.App
                 ResetFields();
                 _editingId = rule.Id;
                 _editingBase = rule;
-                _isNew = false;
+                NewDraft = null;
 
                 NameBox.Text = rule.Name;
                 ModeBox.SelectedValue = rule.Mode;
@@ -627,14 +632,14 @@ namespace EverDefault.App
         private void UpdateKind()
         {
             var module = Display.Module(_module);
-            EditorKindText.Text = _isNew
+            EditorKindText.Text = IsNewDraft
                 ? "新建" + module + "规则"
                 : _editingId.HasValue ? "编辑" + module + "规则" : "未选择规则";
         }
 
         private void UpdateEmptyState()
         {
-            var showForm = !_inlineMode || _isNew || _editingId.HasValue;
+            var showForm = !_inlineMode || HasDraft;
             HeaderCard.Visibility = showForm ? Shown : Hidden;
             FormScroll.Visibility = showForm ? Shown : Hidden;
             EmptyState.Visibility = showForm ? Hidden : Shown;
@@ -643,7 +648,7 @@ namespace EverDefault.App
 
         private void UpdateFooterVisibility()
         {
-            var showForm = !_inlineMode || _isNew || _editingId.HasValue;
+            var showForm = !_inlineMode || HasDraft;
             FooterPanel.Visibility = _embedded || !showForm ? Hidden : Shown;
         }
 

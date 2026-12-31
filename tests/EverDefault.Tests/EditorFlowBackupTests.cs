@@ -314,7 +314,9 @@ namespace EverDefault.Tests
                 if (command == IpcProtocol.CommandSaveRulesAndRun)
                     return Task.FromResult(IpcResponse.Ok(PipeJson.Serialize(
                         new RunNowResult { Started = true, Queued = 1, Succeeded = 1 })));
-                sent = payload as AppSettings;
+                if (command == IpcProtocol.CommandGetSettings)
+                    return Task.FromResult(IpcResponse.Ok(PipeJson.Serialize(settings)));
+                sent = SettingsWrite.Parse(PipeJson.Serialize(payload), out _);
                 return Task.FromResult(IpcResponse.Fail("failure"));
             };
             var save = new FirstRunSave();
@@ -324,19 +326,22 @@ namespace EverDefault.Tests
             Assert.False(settings.RunAtStartup);
             Assert.False(save.Completed);
             Assert.True(sent.OnboardingCompleted && sent.RunAtStartup && sent.AdvancedMode);
-            host.Reply = (command, payload) => Task.FromResult(IpcResponse.Ok(null));
+            host.Reply = (command, payload) => Task.FromResult(command == IpcProtocol.CommandGetSettings
+                ? IpcResponse.Ok(PipeJson.Serialize(settings)) : IpcResponse.Ok());
             Assert.Null(await save.SaveAsync(host, settings, true, null));
             Assert.True(save.Completed);
             Assert.True(settings.OnboardingCompleted && settings.RunAtStartup);
-            Assert.Equal(new[] { IpcProtocol.CommandSaveRulesAndRun, IpcProtocol.CommandSaveSettings,
-                IpcProtocol.CommandSaveSettings }, host.Commands);
+            Assert.Equal(new[] { IpcProtocol.CommandSaveRulesAndRun,
+                IpcProtocol.CommandGetSettings, IpcProtocol.CommandSaveSettings,
+                IpcProtocol.CommandGetSettings, IpcProtocol.CommandSaveSettings }, host.Commands);
         }
 
         [Fact]
         public async Task FirstRunIncompleteExecutionWaitsForExplicitSettingsOnlyAction()
         {
             var host = new FakeHost { Reply = (command, payload) => Task.FromResult(
-                IpcResponse.Ok(PipeJson.Serialize(new RunNowResult { Started = true, Failed = 1, Queued = 1 }))) };
+                command == IpcProtocol.CommandGetSettings ? IpcResponse.Ok(PipeJson.Serialize(new AppSettings()))
+                    : IpcResponse.Ok(PipeJson.Serialize(new RunNowResult { Started = true, Failed = 1, Queued = 1 }))) };
             var save = new FirstRunSave();
             var settings = new AppSettings();
             Assert.NotNull(await save.SaveAsync(host, settings, false, new List<string> { "test" }));
@@ -345,14 +350,16 @@ namespace EverDefault.Tests
             Assert.Equal(IpcProtocol.CommandSaveRulesAndRun, Assert.Single(host.Commands));
             Assert.Null(await save.SaveAsync(host, settings, false, null));
             Assert.True(save.Completed);
-            Assert.Equal(IpcProtocol.CommandSaveSettings, host.Commands[1]);
+            Assert.Equal(IpcProtocol.CommandGetSettings, host.Commands[1]);
+            Assert.Equal(IpcProtocol.CommandSaveSettings, host.Commands[2]);
         }
 
         [Fact]
         public async Task FirstRunSkipWaitsForSettingsAndBlocksConcurrentSave()
         {
             var reply = new TaskCompletionSource<IpcResponse>();
-            var host = new FakeHost { Reply = (command, payload) => reply.Task };
+            var host = new FakeHost { Reply = (command, payload) => command == IpcProtocol.CommandGetSettings
+                ? Task.FromResult(IpcResponse.Ok(PipeJson.Serialize(new AppSettings()))) : reply.Task };
             var save = new FirstRunSave();
             var settings = new AppSettings();
             var pending = save.SaveAsync(host, settings, false, null);
@@ -362,7 +369,67 @@ namespace EverDefault.Tests
             Assert.NotNull(await pending);
             Assert.False(save.Completed);
             Assert.False(settings.OnboardingCompleted);
-            Assert.Equal(IpcProtocol.CommandSaveSettings, Assert.Single(host.Commands));
+            Assert.Equal(new[] { IpcProtocol.CommandGetSettings, IpcProtocol.CommandSaveSettings }, host.Commands);
+        }
+
+        [Fact]
+        public async Task FirstRunConflictRereadsLatestWithoutResubmittingRules()
+        {
+            var host = new FakeHost();
+            var server = new AppSettings();
+            var input = new AppSettings();
+            var save = new FirstRunSave();
+            bool conflict = true;
+            host.Reply = (command, payload) =>
+            {
+                if (command == IpcProtocol.CommandSaveRulesAndRun)
+                    return Task.FromResult(IpcResponse.Ok(PipeJson.Serialize(
+                        new RunNowResult { Started = true, Queued = 1, Succeeded = 1 })));
+                if (command == IpcProtocol.CommandGetSettings)
+                    return Task.FromResult(IpcResponse.Ok(PipeJson.Serialize(server)));
+                if (conflict)
+                {
+                    conflict = false;
+                    server.RunAtStartup = false;
+                    server.MonitoringEnabled = false;
+                    server.Theme = ThemeMode.Dark;
+                    server.ServiceAuthorizedSids.Add("current");
+                }
+                var pending = SettingsWrite.Parse(PipeJson.Serialize(payload), out var expected);
+                if (!SettingsWrite.Matches(expected, server))
+                    return Task.FromResult(IpcResponse.Fail(SettingsWrite.ConflictMessage));
+                server = pending;
+                return Task.FromResult(IpcResponse.Ok());
+            };
+            var error = await save.SaveAsync(host, input, true, new List<string> { "test" });
+            Assert.Contains(SettingsWrite.ConflictMessage, error);
+            Assert.False(save.Completed);
+            Assert.True(save.RulesSaved);
+            Assert.Null(save.SavedSettings);
+            Assert.False(input.OnboardingCompleted);
+            Assert.Null(await save.SaveAsync(host, input, true, null));
+            Assert.True(save.Completed);
+            Assert.True(server.OnboardingCompleted);
+            Assert.False(server.RunAtStartup);
+            Assert.False(server.MonitoringEnabled);
+            Assert.Equal(ThemeMode.Dark, server.Theme);
+            Assert.Equal("current", Assert.Single(server.ServiceAuthorizedSids));
+            Assert.True(SettingsWrite.Matches(server, save.SavedSettings));
+            Assert.Equal(new[] { IpcProtocol.CommandSaveRulesAndRun,
+                IpcProtocol.CommandGetSettings, IpcProtocol.CommandSaveSettings,
+                IpcProtocol.CommandGetSettings, IpcProtocol.CommandSaveSettings }, host.Commands);
+        }
+
+        [Fact]
+        public async Task FirstRunMalformedReadStopsBeforeSaving()
+        {
+            var host = new FakeHost { Reply = (command, payload) => Task.FromResult(IpcResponse.Ok("{}")) };
+            var save = new FirstRunSave();
+            var input = new AppSettings();
+            Assert.NotNull(await save.SaveAsync(host, input, false, null));
+            Assert.False(save.Completed);
+            Assert.False(input.OnboardingCompleted);
+            Assert.Equal(IpcProtocol.CommandGetSettings, Assert.Single(host.Commands));
         }
 
         [Fact]

@@ -78,6 +78,10 @@ namespace EverDefault.Ipc
 
         public int ActiveWatchers { get; set; }
 
+        /// <summary>Last exact association-key notification in the current watch plan.
+        /// Metadata and self-notifications count too. This is not a check or restore result.</summary>
+        public System.DateTime? LastAssociationSignalUtc { get; set; }
+
         public int RuleCount { get; set; }
 
         /// <summary>Log entries recorded while monitoring was active since this engine started.</summary>

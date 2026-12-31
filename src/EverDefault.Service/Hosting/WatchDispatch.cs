@@ -20,6 +20,7 @@ namespace EverDefault.Service.Hosting
         internal const int MinimumInterval = 160;
         internal const int MaximumWait = 240;
         internal const int FixedDelay = 500;
+        internal const int ObservationMilliseconds = 80;
         private static readonly Stopwatch Clock = Stopwatch.StartNew();
         private readonly object _sync = new object();
         private readonly Dictionary<Key, Group> _groups = new Dictionary<Key, Group>();
@@ -38,7 +39,7 @@ namespace EverDefault.Service.Hosting
             _milliseconds = milliseconds ?? (() => Clock.ElapsedMilliseconds);
         }
 
-        internal Action For(RuleBase rule, IRuleModuleHandler handler)
+        internal Action For(RuleBase rule, IRuleModuleHandler handler, string requestedPath = null)
         {
             var key = new Key(rule, handler);
             lock (_sync)
@@ -50,13 +51,20 @@ namespace EverDefault.Service.Hosting
                     group = CreateGroup(key);
                     _groups.Add(key, group);
                 }
+                if (requestedPath != null && rule is DefaultAppRule && rule.Action == RuleAction.LogOnly)
+                    return () => Signal(key, group, requestedPath);
                 return group.Signal;
             }
         }
 
         private Group CreateGroup(Key key)
         {
-            var group = new Group();
+            var group = new Group
+            {
+                // Log-only association checks never request a writable user hive.
+                FixedWindow = key.Rule is DefaultAppRule && key.Rule.Action == RuleAction.LogOnly
+                    ? ObservationMilliseconds : FixedDelay
+            };
             // Only ordinary single-value checks have a measured short settling time.
             // Multi-step shell changes and destructive actions keep the original window.
             if (key.Rule is CustomRegistryRule custom)
@@ -73,7 +81,7 @@ namespace EverDefault.Service.Hosting
             return new Timer(state => ((Action)state)(), fire, milliseconds, Timeout.Infinite);
         }
 
-        private void Signal(Key key, Group group)
+        private void Signal(Key key, Group group, string requestedPath = null)
         {
             if (_disposed) return;
             var now = _milliseconds();
@@ -85,13 +93,15 @@ namespace EverDefault.Service.Hosting
                 var existing = group.Pending ?? group.Deferred;
                 if (existing != null)
                 {
+                    existing.Include(requestedPath);
                     // Extend only the in-memory deadline. A hot source cannot
                     // create a timer per signal or postpone a group indefinitely.
                     existing.Due = Math.Min(existing.Limit, Math.Max(existing.Due, now + QuietPeriod));
                     return;
                 }
-                var due = group.Adaptive ? Math.Max(now + InitialDelay, group.NextAllowed) : now + FixedDelay;
+                var due = group.Adaptive ? Math.Max(now + InitialDelay, group.NextAllowed) : now + group.FixedWindow;
                 window = group.Pending = new Window(due, group.Adaptive ? now + MaximumWait : due);
+                window.Include(requestedPath);
                 delay = (int)(due - now);
             }
             Schedule(key, group, window, delay);
@@ -142,12 +152,12 @@ namespace EverDefault.Service.Hosting
                 {
                     // The timer fired early or a more recent signal moved the deadline.
                     // Give its replacement a new identity so a late second tick is harmless.
-                    next = group.Pending = new Window(window.Due, window.Limit);
+                    next = group.Pending = window.Rearm();
                     delay = (int)(window.Due - now);
                 }
                 else if (group.Running)
                 {
-                    group.Deferred = new Window(window.Due, window.Limit);
+                    group.Deferred = window.Rearm();
                 }
                 else
                 {
@@ -164,7 +174,15 @@ namespace EverDefault.Service.Hosting
             // after that callback returns instead of running this pair in parallel.
             while (!_disposed)
             {
-                try { _changed?.Invoke(key.Rule, key.Handler); }
+                try
+                {
+                    // Hand off the completed set, never a mutable group-wide set.
+                    // A pause, reload or slow check cannot leak targets into the next window.
+                    var handler = key.Handler;
+                    if (window.Targets != null && handler is DefaultAppHandler app)
+                        handler = app.ForObservation(window.Targets);
+                    _changed?.Invoke(key.Rule, handler);
+                }
                 catch (Exception ex) when (!(ex is OutOfMemoryException)) { Trace("callback", ex); }
 
                 now = _milliseconds();
@@ -179,6 +197,7 @@ namespace EverDefault.Service.Hosting
                     group.Deferred = null;
                     if (now >= next.Due)
                     {
+                        window = next;
                         group.NextAllowed = now + MinimumInterval;
                         continue;
                     }
@@ -238,11 +257,22 @@ namespace EverDefault.Service.Hosting
             internal long Due;
             internal readonly long Limit;
             internal IDisposable Timer;
+            internal HashSet<string> Targets;
+
+            internal void Include(string path)
+            {
+                if (path == null) return;
+                if (Targets == null) Targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                Targets.Add(path);
+            }
+
+            internal Window Rearm() => new Window(Due, Limit) { Targets = this.Targets };
         }
 
         private sealed class Group
         {
             internal bool Adaptive;
+            internal int FixedWindow;
             internal Action Signal;
             internal Window Pending;
             internal Window Deferred;

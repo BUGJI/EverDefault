@@ -27,6 +27,7 @@ namespace EverDefault.Service
             switch (changeDescription.Reason)
             {
                 case SessionChangeReason.SessionLogon:
+                case SessionChangeReason.SessionLogoff:
                 case SessionChangeReason.SessionUnlock:
                 case SessionChangeReason.RemoteConnect:
                     _host.OnUserSessionChanged();

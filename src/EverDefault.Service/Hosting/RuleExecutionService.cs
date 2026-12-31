@@ -18,7 +18,7 @@ namespace EverDefault.Service.Hosting
     {
         private readonly ISettingsStore _settings;
         private readonly RuleCatalog _catalog;
-        private readonly IReadOnlyDictionary<RuleModule, IRuleModuleHandler> _handlers;
+        private volatile IReadOnlyDictionary<RuleModule, IRuleModuleHandler> _handlers;
         private readonly OsInfo _os;
         private readonly Action<string> _trace;
         private readonly object _gatesSync = new object();
@@ -50,6 +50,13 @@ namespace EverDefault.Service.Hosting
         public bool TryGetHandler(RuleModule module, out IRuleModuleHandler handler)
         {
             return _handlers.TryGetValue(module, out handler);
+        }
+
+        // Called under the catalog publication lock. In-flight calls keep their original
+        // handler and its fixed user scope, while per-rule gates survive the handover.
+        internal void PublishHandlers(IReadOnlyDictionary<RuleModule, IRuleModuleHandler> handlers)
+        {
+            _handlers = handlers;
         }
 
         public bool IsRunnable(RuleBase rule, AppSettings settings)

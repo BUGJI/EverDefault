@@ -83,6 +83,40 @@ namespace EverDefault.DesktopSmoke
             var search = (TextBox)page.FindName("SearchBox");
             search.Text = "alpha one";
             Check(list.Items.Count == 1, "multi-field search");
+            var signal = (TextBlock)page.FindName("AssociationSignalHint");
+            Check(signal.Visibility == Visibility.Collapsed, "no association notification yet");
+            snapshot.NewSession = false;
+            var filtered = list.ItemsSource;
+            var utc = new DateTime(2026, 12, 31, 22, 59, 58, 123, DateTimeKind.Utc);
+            snapshot.Status.LastAssociationSignalUtc = utc;
+            page.ApplySnapshot(snapshot);
+            Layout(page);
+            Check(signal.Visibility == Visibility.Visible && signal.ActualWidth > 0 &&
+                signal.Text.Contains(utc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture)) &&
+                signal.Text.Contains("仅表示收到通知，处理结果以记录为准"), "local notification time is distinct from an activity result");
+            snapshot.Status.LastAssociationSignalUtc = utc.AddMilliseconds(1);
+            page.ApplySnapshot(snapshot);
+            Check(signal.Text.Contains(".124") && ReferenceEquals(filtered, list.ItemsSource) &&
+                list.Items.Count == 1 && search.Text == "alpha one", "notification-only update preserves filtered rows");
+            snapshot.LogUnavailable = true;
+            page.ApplySnapshot(snapshot);
+            Check(signal.Visibility == Visibility.Collapsed && signal.Text.Length == 0, "hide notification during log errors");
+            snapshot.LogUnavailable = false;
+            snapshot.RulesUnavailable = true;
+            page.ApplySnapshot(snapshot);
+            Check(signal.Visibility == Visibility.Collapsed, "hide notification during rule sync errors");
+            snapshot.RulesUnavailable = false;
+            page.ApplySnapshot(snapshot);
+            Check(signal.Visibility == Visibility.Visible, "notification returns when sync recovers");
+            snapshot.ServiceRunning = false;
+            page.ApplySnapshot(snapshot);
+            Check(signal.Visibility == Visibility.Collapsed, "offline state hides a stale notification");
+            snapshot.ServiceRunning = true;
+            page.ApplySnapshot(snapshot);
+            snapshot.Status.LastAssociationSignalUtc = null;
+            page.ApplySnapshot(snapshot);
+            Check(signal.Visibility == Visibility.Collapsed && ReferenceEquals(filtered, list.ItemsSource),
+                "reset of the watch plan clears only the notification");
             search.Text = "missing";
             Check(list.Items.Count == 0, "no search matches");
             search.Clear();
@@ -92,7 +126,6 @@ namespace EverDefault.DesktopSmoke
             page.ApplySnapshot(Online());
             Check(list.Items.Count == 0, "empty new session replaces cached history");
             page.SetFilter("all");
-            snapshot.NewSession = false;
             page.ApplySnapshot(snapshot);
             var trimmed = Online();
             trimmed.NewSession = false;

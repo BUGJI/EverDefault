@@ -45,7 +45,9 @@
             <DockPanel>
                 <Button x:Name="ExportButton" DockPanel.Dock="Right" Content="导出筛选结果…" IsEnabled="False"
                         Click="OnExport" ToolTip="导出当前筛选的已加载记录。合并行逐条展开，包含路径和原始详情。" />
-                <TextBlock Text="活动" Style="{StaticResource PageTitle}" />
+                <TextBlock Text="活动" DockPanel.Dock="Left" VerticalAlignment="Center" Style="{StaticResource PageTitle}" />
+                <TextBlock x:Name="AssociationSignalHint" Style="{StaticResource HintText}" Visibility="Collapsed"
+                           FontSize="{StaticResource FontSizeCaption}" VerticalAlignment="Center" Margin="16,0,8,0" />
             </DockPanel>
             <TextBlock x:Name="OfflineHint" Style="{StaticResource HintText}" Visibility="Collapsed"
                        Text="服务未连接。可以继续搜索和导出上次加载的活动。" />

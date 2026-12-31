@@ -28,8 +28,9 @@ namespace EverDefault.Service.Hosting
         private readonly ISettingsStore _settings;
         private readonly SettingsWriter _settingsWriter;
         private readonly OsInfo _os;
-        private readonly Dictionary<RuleModule, IRuleModuleHandler> _handlers;
-        private readonly ModuleContext _context;
+        private readonly IRegistryAccess _registry;
+        private readonly Func<UserScopeMode, UserScope> _resolveScope;
+        private readonly Func<Action, IDisposable> _deferSession;
         private readonly EngineMetrics _metrics = new EngineMetrics();
         private readonly RuleCatalog _catalog = new RuleCatalog();
         private readonly RegistryWatchManager _watchers;
@@ -44,7 +45,10 @@ namespace EverDefault.Service.Hosting
         private Timer _logMaintenance;
         private PipeServer _pipe;
         private volatile UserScope _userScope;
-        private List<string> _scopeSids = new List<string>();
+        private IDisposable _pendingSession;
+        private int _sessionGeneration;
+        private bool _monitoringStopped;
+        private bool _retryReload;
         private DateTime _startedUtc;
         private int _logGeneration;
         private int _logRetentionRevision;
@@ -67,6 +71,15 @@ namespace EverDefault.Service.Hosting
             ISettingsStore settings,
             IRegistryAccess registry,
             OsInfo os)
+            : this(rules, baselines, log, settings, registry, os, mode => new UserScope(mode),
+                callback => new Timer(_ => callback(), null, 2500, Timeout.Infinite))
+        {
+        }
+
+        internal EngineHost(
+            IRuleStore rules, IBaselineStore baselines, IChangeLogStore log, ISettingsStore settings,
+            IRegistryAccess registry, OsInfo os, Func<UserScopeMode, UserScope> resolveScope,
+            Func<Action, IDisposable> deferSession)
         {
             _rules = rules;
             _baselines = baselines;
@@ -74,36 +87,42 @@ namespace EverDefault.Service.Hosting
             _settings = settings;
             _settingsWriter = new SettingsWriter(settings);
             _os = os;
+            _registry = registry;
+            _resolveScope = resolveScope;
+            _deferSession = deferSession;
 
+            _userScope = _resolveScope(settings.Load().TargetUserScope);
             log.Appended += _metrics.OnLogAppended;
-            _userScope = new UserScope(settings.Load().TargetUserScope);
-
-            _context = new ModuleContext
-            {
-                Registry = registry,
-                Baselines = baselines,
-                Log = log,
-                GetSettings = settings.Load,
-                Os = os,
-                GetUserScope = () => _userScope,
-                Trace = message => RaiseTrace(message)
-            };
-
-            _handlers = new Dictionary<RuleModule, IRuleModuleHandler>
-            {
-                { RuleModule.CustomRegistry, new CustomRegistryHandler(_context) },
-                { RuleModule.NameSpace, new NameSpaceHandler(_context) },
-                { RuleModule.DefaultApp, new DefaultAppHandler(_context) }
-            };
 
             _watchers = new RegistryWatchManager(OnWatcherChanged, RaiseTrace);
             _scheduler = new RuleScheduler(OnRuleDue, RaiseTrace);
-            _execution = new RuleExecutionService(settings, _catalog, _handlers, os, RaiseTrace);
+            _execution = new RuleExecutionService(settings, _catalog, CreateHandlers(_userScope), os, RaiseTrace);
             _nameSpaces = new NameSpaceOperations(
                 registry,
                 () => _userScope,
                 new NameSpaceBackupStore(),
                 RaiseTrace);
+        }
+
+        private Dictionary<RuleModule, IRuleModuleHandler> CreateHandlers(UserScope scope)
+        {
+            var context = new ModuleContext
+            {
+                Registry = _registry,
+                Baselines = _baselines,
+                Log = _log,
+                GetSettings = _settings.Load,
+                Os = _os,
+                GetUserScope = () => scope,
+                Trace = message => RaiseTrace(message)
+            };
+
+            return new Dictionary<RuleModule, IRuleModuleHandler>
+            {
+                { RuleModule.CustomRegistry, new CustomRegistryHandler(context) },
+                { RuleModule.NameSpace, new NameSpaceHandler(context) },
+                { RuleModule.DefaultApp, new DefaultAppHandler(context) }
+            };
         }
 
         public void Start()
@@ -126,25 +145,40 @@ namespace EverDefault.Service.Hosting
             // Only an installed service starts before a user logs on, so only it needs the
             // fallback re-check. Console (user) mode already runs inside a loaded profile.
             if (HostMode == ServiceHostMode.Service)
-                _userWatch = new Timer(OnUserWatchTick, null, 60000, 60000);
+                _userWatch = new Timer(_ => CheckUserScope(), null, 60000, 60000);
 
             RaiseTrace("engine started on " + _os);
         }
 
         /// <summary>Reloads rules and rebuilds watchers/scheduler. Serialized across callers.</summary>
-        public void Reload()
+        public void Reload() => Reload(false);
+
+        internal UserScope ActiveScope => _userScope;
+
+        private void Reload(bool ifScopeChanged)
         {
             lock (_reloadSync)
             {
-                if (_disposed) return;
+                if (_disposed || (ifScopeChanged && _monitoringStopped)) return;
+                var force = !ifScopeChanged || _retryReload;
+                if (force) _retryReload = true;
                 var settings = _settings.Load();
-                _authorization = new IpcAuthorizationPolicy(HostMode, settings.ServiceAuthorizedSids);
-                _userScope = new UserScope(settings.TargetUserScope);
-                _scopeSids = _userScope.Sids
-                    .OrderBy(s => s, StringComparer.OrdinalIgnoreCase)
-                    .ToList();
+                UserScope scope = null;
+                if (!force)
+                {
+                    if (settings.TargetUserScope != UserScopeMode.AllUsers) return;
+                    scope = _resolveScope(settings.TargetUserScope);
+                    if (new HashSet<string>(_userScope.Sids, StringComparer.OrdinalIgnoreCase)
+                        .SetEquals(scope.Sids)) return;
+                }
 
-                var snapshot = _catalog.Rebuild(_rules.GetAll());
+                // Prepare against the candidate scope without exposing it to the old plan.
+                // A failed preparation must be retried even if the SID list is unchanged.
+                _retryReload = true;
+                _authorization = new IpcAuthorizationPolicy(HostMode, settings.ServiceAuthorizedSids);
+                scope = scope ?? _resolveScope(settings.TargetUserScope);
+                var snapshot = _catalog.Prepare(_rules.GetAll());
+                var handlers = CreateHandlers(scope);
                 var family = settings.OsOverride != OsFamily.Unknown
                     ? settings.OsOverride
                     : _os.Family;
@@ -158,7 +192,7 @@ namespace EverDefault.Service.Hosting
                         continue;
 
                     IRuleModuleHandler handler;
-                    if (!_handlers.TryGetValue(rule.Module, out handler))
+                    if (!handlers.TryGetValue(rule.Module, out handler))
                         continue;
 
                     if (rule.Mode == RuleMode.Schedule)
@@ -181,9 +215,22 @@ namespace EverDefault.Service.Hosting
                     }
                 }
 
+                _catalog.Publish(snapshot, () =>
+                {
+                    _execution.PublishHandlers(handlers);
+                    _userScope = scope;
+                });
                 _execution.PublishAutomaticPlan(snapshot, scheduled.Concat(plans.Select(plan => plan.Rule)));
+                _monitoringStopped = false;
                 _watchers.Rebuild(plans);
+                // A trace subscriber may have stopped or superseded this reload.
+                if (_disposed || _monitoringStopped || !ReferenceEquals(snapshot, _catalog.Current)) return;
                 _scheduler.Configure(scheduled);
+                _retryReload = false;
+                if (scope.IsSystem && scope.Sids.Count == 0)
+                    RaiseTrace("user scope: no interactive target for " + settings.TargetUserScope);
+                else if (ifScopeChanged)
+                    RaiseTrace("refreshed user scope: " + scope.Sids.Count + " user(s)");
             }
         }
 
@@ -191,6 +238,8 @@ namespace EverDefault.Service.Hosting
         {
             lock (_reloadSync)
             {
+                _monitoringStopped = true;
+                CancelSessionRefresh();
                 _execution.StopAutomatic();
                 _watchers.StopAll();
                 _scheduler.Stop();
@@ -198,26 +247,11 @@ namespace EverDefault.Service.Hosting
         }
 
         /// <summary>Re-checks the loaded user hives and reloads when the resolved scope changes.</summary>
-        private void OnUserWatchTick(object state)
+        internal void CheckUserScope()
         {
             try
             {
-                if (_settings.Load().TargetUserScope != UserScopeMode.AllUsers)
-                    return;
-
-                var current = new UserScope(UserScopeMode.AllUsers).Sids
-                    .OrderBy(s => s, StringComparer.OrdinalIgnoreCase)
-                    .ToList();
-
-                bool changed;
-                lock (_reloadSync)
-                    changed = !_scopeSids.SequenceEqual(current, StringComparer.OrdinalIgnoreCase);
-
-                if (!changed)
-                    return;
-
-                RaiseTrace("user scope changed to " + current.Count + " user(s); reloading");
-                Reload();
+                Reload(true);
             }
             catch (Exception ex)
             {
@@ -228,18 +262,31 @@ namespace EverDefault.Service.Hosting
         /// <summary>Called on session logon/unlock: rebuild the per-user scope once the hive loads.</summary>
         public void OnUserSessionChanged()
         {
-            ThreadPool.QueueUserWorkItem(_ =>
+            lock (_reloadSync)
             {
-                Thread.Sleep(2500);
-                try
-                {
-                    Reload();
-                }
-                catch (Exception ex)
-                {
-                    RaiseTrace("session reload: " + ex.Message);
-                }
-            });
+                if (_disposed || _monitoringStopped || _pendingSession != null) return;
+                var generation = ++_sessionGeneration;
+                _pendingSession = _deferSession(() => RefreshSession(generation));
+            }
+        }
+
+        private void RefreshSession(int generation)
+        {
+            lock (_reloadSync)
+            {
+                // A disposed timer can already have a callback queued in the thread pool.
+                if (_disposed || _monitoringStopped || generation != _sessionGeneration) return;
+                CancelSessionRefresh();
+                try { Reload(); }
+                catch (Exception ex) { RaiseTrace("session reload: " + ex.Message); }
+            }
+        }
+
+        private void CancelSessionRefresh()
+        {
+            ++_sessionGeneration;
+            _pendingSession?.Dispose();
+            _pendingSession = null;
         }
 
         private void OnWatcherChanged(RuleBase rule, IRuleModuleHandler handler)
@@ -250,7 +297,7 @@ namespace EverDefault.Service.Hosting
         private void OnRuleDue(RuleBase rule)
         {
             IRuleModuleHandler handler;
-            if (rule != null && _handlers.TryGetValue(rule.Module, out handler))
+            if (rule != null && _execution.TryGetHandler(rule.Module, out handler))
                 _execution.RunAutomatic(rule, handler, ChangeOrigin.Scheduler);
         }
 
@@ -314,6 +361,7 @@ namespace EverDefault.Service.Hosting
                 Version = typeof(EngineHost).Assembly.GetName().Version.ToString(),
                 StartedUtc = _startedUtc,
                 ActiveWatchers = _watchers.ActiveCount,
+                LastAssociationSignalUtc = _watchers.LastAssociationSignalUtc,
                 RuleCount = snapshot.RuleCount,
                 ObservedCount = _metrics.ObservedCount,
                 BlockedCount = _metrics.BlockedCount,
@@ -360,7 +408,7 @@ namespace EverDefault.Service.Hosting
                     foreach (var rule in list)
                     {
                         IRuleModuleHandler handler;
-                        if (_handlers.TryGetValue(rule.Module, out handler))
+                        if (_execution.TryGetHandler(rule.Module, out handler))
                             handler.CaptureBaseline(rule);
                     }
                 });
@@ -516,6 +564,7 @@ namespace EverDefault.Service.Hosting
             {
                 if (_disposed) return;
                 _disposed = true;
+                CancelSessionRefresh();
                 _execution.StopAutomatic();
             }
             _watchers.Dispose();

@@ -20,27 +20,35 @@ namespace EverDefault.Registry.Users
         }
 
         public UserScope(UserScopeMode mode)
+            : this(mode, CurrentSid(), () => Win32.Registry.Users.GetSubKeyNames(), HasExplorerProfile)
         {
-            IsSystem = IsLocalSystem();
+        }
+
+        internal UserScope(UserScopeMode mode, string processSid, Func<IEnumerable<string>> loadedUsers,
+            Func<string, bool> hasProfile)
+        {
+            IsSystem = processSid == "S-1-5-18";
+            // A service account has no interactive HKCU. In particular, CurrentUser
+            // must never turn into AllUsers just because nobody has logged on yet.
+            var interactive = !IsSystem && processSid != "S-1-5-19" && processSid != "S-1-5-20"
+                && !string.IsNullOrWhiteSpace(processSid);
 
             if (mode == UserScopeMode.CurrentUser)
             {
-                var sid = CurrentSid();
-                if (sid != null)
-                    _sids.Add(sid);
+                if (interactive)
+                    _sids.Add(processSid);
                 return;
             }
 
-            foreach (var sid in EnumerateLoadedUserSids())
-                _sids.Add(sid);
+            if (mode != UserScopeMode.AllUsers)
+                return;
 
-            // Never come up empty in an interactive/session context.
-            if (_sids.Count == 0)
-            {
-                var sid = CurrentSid();
-                if (sid != null)
+            foreach (var sid in loadedUsers())
+                if (IsProfileSid(sid) && hasProfile(sid))
                     _sids.Add(sid);
-            }
+
+            if (_sids.Count == 0 && interactive)
+                _sids.Add(processSid);
         }
 
         public bool IsSystem { get; private set; }
@@ -95,8 +103,8 @@ namespace EverDefault.Registry.Users
         {
             try
             {
-                var user = System.Security.Principal.WindowsIdentity.GetCurrent().User;
-                return user == null ? null : user.Value;
+                using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent())
+                    return identity.User?.Value;
             }
             catch (Exception)
             {
@@ -104,41 +112,25 @@ namespace EverDefault.Registry.Users
             }
         }
 
-        private static bool IsLocalSystem()
+        private static bool IsProfileSid(string name)
         {
-            try
-            {
-                var user = System.Security.Principal.WindowsIdentity.GetCurrent().User;
-                return user != null && user.IsWellKnown(
-                    System.Security.Principal.WellKnownSidType.LocalSystemSid);
-            }
-            catch (Exception)
-            {
+            if (string.IsNullOrEmpty(name) || !name.StartsWith("S-1-5-21-", StringComparison.OrdinalIgnoreCase))
                 return false;
-            }
+
+            // Only a profile hive, never its sibling <SID>_Classes or a built-in account.
+            var parts = name.Split('-');
+            if (parts.Length != 8) return false;
+            uint rid = 0;
+            for (int i = 4; i < parts.Length; i++)
+                if (!uint.TryParse(parts[i], System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out rid)) return false;
+            return rid != 500 && rid != 501 && rid != 503 && rid != 504;
         }
 
-        private static IEnumerable<string> EnumerateLoadedUserSids()
+        private static bool HasExplorerProfile(string name)
         {
-            var users = Win32.Registry.Users;
-            foreach (var name in users.GetSubKeyNames())
-            {
-                if (!name.StartsWith("S-1-5-21-", StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                // Built-in accounts (Administrator/Guest/DefaultAccount) are not interactive users.
-                if (name.EndsWith("-500", StringComparison.Ordinal) ||
-                    name.EndsWith("-501", StringComparison.Ordinal) ||
-                    name.EndsWith("-503", StringComparison.Ordinal) ||
-                    name.EndsWith("-504", StringComparison.Ordinal))
-                    continue;
-
-                using (var probe = users.OpenSubKey(name + @"\Software\Microsoft\Windows\CurrentVersion\Explorer"))
-                {
-                    if (probe != null)
-                        yield return name;
-                }
-            }
+            using (var probe = Win32.Registry.Users.OpenSubKey(name + @"\Software\Microsoft\Windows\CurrentVersion\Explorer"))
+                return probe != null;
         }
     }
 }

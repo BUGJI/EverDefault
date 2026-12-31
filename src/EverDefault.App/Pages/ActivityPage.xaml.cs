@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Win32;
@@ -26,6 +27,7 @@ namespace EverDefault.App
         private int _pendingCount;
         private int _logGeneration;
         private int _logRetentionRevision;
+        private DateTime? _displayedSignalLocal;
         private bool _clearing;
         private bool _exporting;
         private List<ActivityItem> _visible = new List<ActivityItem>();
@@ -97,9 +99,27 @@ namespace EverDefault.App
 
             ClearButton.IsEnabled = !_clearing && snapshot.ServiceRunning && _items.Count > 0;
             OfflineHint.Visibility = snapshot.ServiceRunning ? Visibility.Collapsed : Visibility.Visible;
+            UpdateAssociationSignal(snapshot);
 
             if (!logsChanged && ActivityList.ItemsSource == null)
                 ApplyFilter();
+        }
+
+        private void UpdateAssociationSignal(RefreshSnapshot snapshot)
+        {
+            var connected = snapshot.ServiceRunning && snapshot.Status?.Running == true &&
+                            !snapshot.ServiceStarting && !snapshot.RulesUnavailable && !snapshot.LogUnavailable &&
+                            string.IsNullOrWhiteSpace(snapshot.StatusError);
+            var local = connected ? snapshot.Status.LastAssociationSignalUtc?.ToLocalTime() : null;
+            if (local == _displayedSignalLocal)
+                return;
+
+            _displayedSignalLocal = local;
+            AssociationSignalHint.Text = local.HasValue
+                ? "最近默认应用通知  " + local.Value.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture) +
+                  "\n仅表示收到通知，处理结果以记录为准。"
+                : string.Empty;
+            AssociationSignalHint.Visibility = local.HasValue ? Visibility.Visible : Visibility.Collapsed;
         }
 
         public void SetFilter(string filter)

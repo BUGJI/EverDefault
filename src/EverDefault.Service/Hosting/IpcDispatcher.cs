@@ -74,12 +74,7 @@ namespace EverDefault.Service.Hosting
                         var query = string.IsNullOrEmpty(request.Payload)
                             ? new LogQuery()
                             : PipeJson.Deserialize<LogQuery>(request.Payload);
-                        var entries = _host.GetLog(query.Max, query.RuleId, query.AfterId);
-                        return IpcResponse.Ok(PipeJson.Serialize(new LogPage
-                        {
-                            Entries = new System.Collections.Generic.List<ChangeLogEntry>(entries),
-                            LastId = _host.GetLogLastId()
-                        }));
+                        return IpcResponse.Ok(PipeJson.Serialize(_host.GetLogPage(query)));
 
                     case IpcProtocol.CommandClearLog:
                         _host.ClearLog();

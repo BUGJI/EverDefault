@@ -97,7 +97,7 @@ namespace EverDefault.Service.Modules
 
         private static bool IsTarget(BaselineRecord record, CustomRegistryRule rule)
         {
-            return record != null && record.Exists && !string.IsNullOrWhiteSpace(record.KeyPath)
+            return record != null && !string.IsNullOrWhiteSpace(record.KeyPath)
                    && (record.RuleId == rule.Id || record.RuleId == Guid.Empty)
                    && string.Equals(record.ValueName ?? string.Empty, rule.ValueName ?? string.Empty,
                        StringComparison.OrdinalIgnoreCase);
@@ -120,7 +120,9 @@ namespace EverDefault.Service.Modules
                 return;
 
             var values = CaptureTargetValues(custom);
-            var records = values.Values.Where(v => v.Exists).Select(v => new BaselineRecord
+            bool includeAbsent = UsesBaselineForRestore(custom);
+            var records = values.Values.Where(v => v.Exists || (includeAbsent && v.ConfirmedAbsent))
+                .Select(v => new BaselineRecord
             {
                 RuleId = rule.Id,
                 KeyPath = v.KeyPath,
@@ -142,6 +144,20 @@ namespace EverDefault.Service.Modules
         internal static RuleAction EffectiveAction(CustomRegistryRule rule)
         {
             return rule.OnMismatch != RuleAction.Restore ? rule.OnMismatch : rule.Action;
+        }
+
+        private static bool UsesBaselineForRestore(CustomRegistryRule rule) =>
+            EffectiveAction(rule) == RuleAction.Restore &&
+            (rule.MatchType == ValueMatchType.AnyChange || rule.ExpectedData == null);
+
+        private static bool HasEvidence(BaselineRecord record, CustomRegistryRule rule)
+        {
+            if (record == null || !record.HasExistenceState() || record.RuleId != rule.Id ||
+                record.RuleId == Guid.Empty) return false;
+            if (!record.Exists)
+                return record.ValueName != null && record.ValueKind == null && record.Data == null;
+            return !string.IsNullOrWhiteSpace(record.ValueKind) && record.Data != null &&
+                   CanRoundTrip(record.ValueKind, record.Data);
         }
 
         /// <summary>Writes the desired value to the policy key when the rule is saved.</summary>
@@ -207,6 +223,22 @@ namespace EverDefault.Service.Modules
                 baseline.Add(record.KeyPath, record);
             }
 
+            // Validate the entire resolved scope before the first mutation. A
+            // missing file, a new profile or a new wildcard child is unknown.
+            bool restoreBaseline = UsesBaselineForRestore(custom);
+            if (restoreBaseline)
+            {
+                if (_ctx.Settings?.MonitoringEnabled == false) return RuleRunOutcome.Ok();
+                foreach (var value in current.Values)
+                {
+                    if (baseline.TryGetValue(value.KeyPath, out var record) && HasEvidence(record, custom))
+                        continue;
+                    const string message = "缺少可信的原始状态，未执行此规则。请核对目标后重新保存以采集基线。";
+                    CannotRestore(custom, value, origin, message);
+                    return RuleRunOutcome.Failed(message);
+                }
+            }
+
             var expectedMode = custom.MatchType != ValueMatchType.AnyChange && custom.ExpectedData != null;
             var explicitRestore = expectedMode && EffectiveAction(custom) == RuleAction.Restore
                 && (custom.MatchType == ValueMatchType.Exact || custom.MatchType == ValueMatchType.Regex
@@ -215,8 +247,9 @@ namespace EverDefault.Service.Modules
             foreach (var value in current.Values)
             {
                 baseline.TryGetValue(value.KeyPath, out var desired);
+                if (desired != null && !desired.Exists && !restoreBaseline) desired = null;
                 // Reading a missing target does not authorize creating a new value.
-                if (!value.Exists && desired == null) continue;
+                if (!value.Exists && desired?.Exists != true) continue;
 
                 if (explicitRestore)
                 {
@@ -242,7 +275,7 @@ namespace EverDefault.Service.Modules
                             failed = true;
                     }
                 }
-                else if (desired != null)
+                else if (desired?.Exists == true)
                 {
                     if (!string.Equals(desired.Data, value.Data, StringComparison.Ordinal)
                         || !string.Equals(desired.ValueKind, value.Kind, StringComparison.Ordinal))
@@ -253,8 +286,7 @@ namespace EverDefault.Service.Modules
                 }
                 else
                 {
-                    // Value appeared that was not in the baseline: baseline says "absent".
-                    if (!Apply(custom, rule, value, null, origin, "unexpected new value"))
+                    if (!Apply(custom, rule, value, desired, origin, "unexpected new value"))
                         failed = true;
                 }
             }
@@ -407,11 +439,12 @@ namespace EverDefault.Service.Modules
                                 desired.ValueKind ?? current.Kind, desired.Data);
                             result = "restored";
                         }
-                        else
+                        else if (desired != null && !desired.Exists && HasEvidence(desired, rule))
                         {
                             _ctx.Registry.DeleteValue(current.KeyPath, current.Name);
                             result = "removed";
                         }
+                        else return CannotRestore(rule, current, origin, "无法确认原值不存在，未删除当前值。");
                         break;
                 }
 

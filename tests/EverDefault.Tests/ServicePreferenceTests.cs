@@ -265,6 +265,131 @@ namespace EverDefault.Tests
             Assert.Equal("dark", Assert.Single(_memory.Writes).Data);
         }
 
+        [Theory]
+        [InlineData(null)]
+        [InlineData("[]")]
+        [InlineData("unrelated")]
+        public void UnknownBaselineCannotDeleteAnExistingValue(string source)
+        {
+            _rule.MatchType = ValueMatchType.AnyChange;
+            _memory.Put(Path, "Theme", "keep");
+            using (var directory = new TempDirectory())
+            {
+                var file = directory.File("baselines.json");
+                var store = new EverDefault.Persistence.JsonBaselineStore(file);
+                if (source == "unrelated")
+                    store.ReplaceForRule(_rule.Id, new[] { new BaselineRecord
+                        { KeyPath = Path, ValueName = "Other", Exists = true, ValueKind = "String", Data = "x" } });
+                else if (source != null) File.WriteAllText(file, source);
+                var handler = new CustomRegistryHandler(new ModuleContext
+                {
+                    Registry = _memory, Log = _memory, Baselines = store, GetSettings = () => _memory.Settings
+                });
+                var result = handler.Handle(_rule, ChangeOrigin.Manual);
+                Assert.Empty(_memory.Deletions);
+                Assert.Empty(_memory.Writes);
+                Assert.False(result.Succeeded);
+                Assert.Equal("failed", Assert.Single(_memory.Events).Result);
+            }
+        }
+
+        [Fact]
+        public void OnlyAnObservedAbsenceMayRemoveAValueAfterReopen()
+        {
+            using (var temp = new TempDirectory())
+            {
+                _rule.MatchType = ValueMatchType.AnyChange;
+                string file = temp.File("baselines.json");
+                var context = new ModuleContext
+                {
+                    Registry = _memory, Log = _memory, GetSettings = () => _memory.Settings,
+                    Baselines = new EverDefault.Persistence.JsonBaselineStore(file)
+                };
+                _memory.ConfirmedAbsent = true;
+                new CustomRegistryHandler(context).CaptureBaseline(_rule);
+                context.Baselines = new EverDefault.Persistence.JsonBaselineStore(file);
+                var reader = new CustomRegistryHandler(context);
+                Assert.True(reader.Handle(_rule, ChangeOrigin.Watcher).Succeeded);
+                Assert.Empty(_memory.Deletions);
+                _memory.Put(Path, "Theme", "later");
+                _memory.Put(Path, "Neighbour", "keep");
+                Assert.True(reader.Handle(_rule, ChangeOrigin.Watcher).Succeeded);
+                Assert.Equal(Path + "/Theme", Assert.Single(_memory.Deletions));
+                Assert.Equal("keep", Assert.Single(_memory.Values.Values).Data);
+                Assert.True(reader.Handle(_rule, ChangeOrigin.Watcher).Succeeded);
+                Assert.Single(_memory.Deletions);
+            }
+        }
+
+        [Fact]
+        public void MissingParentKeyDoesNotConfirmAbsence()
+        {
+            _rule.MatchType = ValueMatchType.AnyChange;
+            _handler.CaptureBaseline(_rule);
+            Assert.Empty(_memory.Baselines);
+            _memory.Put(Path, "Theme", "keep");
+            Assert.False(Run().Succeeded);
+            Assert.Empty(_memory.Deletions);
+        }
+
+        [Fact]
+        public void PartialScopeCannotWriteEvenItsKnownFirstTarget()
+        {
+            _rule.MatchType = ValueMatchType.AnyChange;
+            _memory.Put(Path, "Theme", "before");
+            _handler.CaptureBaseline(_rule);
+            _memory.Put(Path, "Theme", "after");
+            _rule.KeyPatterns.Add(Path + @"\New");
+            _memory.Put(Path + @"\New", "Theme", "keep");
+            Assert.False(Run().Succeeded);
+            Assert.Empty(_memory.Writes);
+            Assert.Empty(_memory.Deletions);
+        }
+
+        [Fact]
+        public void RestoredFileCanBeReadAfterColdMissAndTemporaryLock()
+        {
+            using (var temp = new TempDirectory())
+            {
+                var file = temp.File("baselines.json");
+                var store = new EverDefault.Persistence.JsonBaselineStore(file);
+                var context = new ModuleContext
+                {
+                    Registry = _memory, Log = _memory, Baselines = store, GetSettings = () => _memory.Settings
+                };
+                _rule.MatchType = ValueMatchType.AnyChange;
+                _memory.Put(Path, "Theme", "safe");
+                var reader = new CustomRegistryHandler(context);
+                Assert.False(reader.Handle(_rule, ChangeOrigin.Manual).Succeeded);
+                new EverDefault.Persistence.JsonBaselineStore(file).ReplaceForRule(_rule.Id, new[]
+                {
+                    new BaselineRecord { Exists = true, KeyPath = Path, ValueName = "Theme",
+                        ValueKind = "String", Data = "safe" }
+                });
+                using (File.Open(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                    Assert.ThrowsAny<IOException>(() => reader.Handle(_rule, ChangeOrigin.Manual));
+                Assert.True(reader.Handle(_rule, ChangeOrigin.Manual).Succeeded);
+                Assert.Empty(_memory.Writes);
+                Assert.Empty(_memory.Deletions);
+            }
+        }
+
+        [Fact]
+        public void OmittedExistenceCannotBecomeFalseAndLockedBaselineRetries()
+        {
+            using (var temp = new TempDirectory())
+            {
+                var file = temp.File("baselines.json");
+                File.WriteAllText(file, "[{\"RuleId\":\"" + _rule.Id + "\",\"ValueName\":\"Theme\"}]");
+                var store = new EverDefault.Persistence.JsonBaselineStore(file);
+                Assert.Throws<InvalidDataException>(() => store.GetForRule(_rule.Id));
+                File.WriteAllText(file, "[]");
+                using (File.Open(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                    Assert.ThrowsAny<IOException>(() => store.GetForRule(_rule.Id));
+                Assert.Empty(store.GetForRule(_rule.Id));
+            }
+        }
+
         private sealed class Memory : IRegistryAccess, IBaselineStore, IChangeLogStore
         {
             internal readonly Dictionary<string, RegistryValueData> Values =
@@ -285,11 +410,14 @@ namespace EverDefault.Tests
                 };
             }
 
+            internal bool ConfirmedAbsent;
             public RegistryValueData ReadValue(string path, string name)
             {
                 Reads++;
-                return Values.TryGetValue(path + "\0" + name, out var row)
-                    ? row : RegistryValueData.Missing(path, name);
+                if (Values.TryGetValue(path + "\0" + name, out var row)) return row;
+                var value = RegistryValueData.Missing(path, name);
+                value.ConfirmedAbsent = ConfirmedAbsent;
+                return value;
             }
 
             public void WriteValue(string path, string name, string kind, string data)
@@ -303,7 +431,12 @@ namespace EverDefault.Tests
                 throw new InvalidOperationException("A single-value rule must not read every value.");
             public bool KeyExists(string path) => throw new NotSupportedException();
             public void EnsureKey(string path) => throw new NotSupportedException();
-            public void DeleteValue(string path, string name) => throw new NotSupportedException();
+            internal readonly List<string> Deletions = new List<string>();
+            public void DeleteValue(string path, string name)
+            {
+                Deletions.Add(path + "/" + name);
+                Values.Remove(path + "\0" + name);
+            }
             public void DeleteKey(string path, bool recursive) => throw new NotSupportedException();
 
             public IReadOnlyList<BaselineRecord> GetForRule(Guid id) => Baselines;

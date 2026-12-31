@@ -9,6 +9,10 @@ namespace EverDefault.Registry.Access
 
         public bool Exists { get; set; }
 
+        // Only an open key with a successfully enumerated value list can
+        // establish absence. Failure to open the key is inconclusive.
+        public bool ConfirmedAbsent { get; set; }
+
         public string Kind { get; set; }
 
         public string Data { get; set; }

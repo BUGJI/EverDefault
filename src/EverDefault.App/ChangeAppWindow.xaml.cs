@@ -16,7 +16,7 @@ namespace EverDefault.App
 
         public string Status
         {
-            get { return string.IsNullOrEmpty(ProgId) ? "不支持" : ProgId; }
+            get { return string.IsNullOrWhiteSpace(ProgId) ? "不支持" : ProgId; }
         }
     }
 
@@ -125,20 +125,17 @@ namespace EverDefault.App
 
             _scannedApp = app;
             _rows = new List<MappingRow>();
-            var supported = 0;
             foreach (var extension in _extensions)
             {
                 string progId;
                 lookup.TryGetValue(extension, out progId);
-                if (!string.IsNullOrEmpty(progId))
-                    supported++;
-
                 _rows.Add(new MappingRow { Extension = extension, ProgId = progId });
             }
 
             PreviewList.ItemsSource = _rows;
-            ApplyButton.IsEnabled = supported > 0;
-            StatusText.Text = supported + "/" + _extensions.Count + " 个扩展名可绑定；标“不支持”的将跳过。";
+            var error = AppTargetDraft.RetargetError(_extensions, _rows);
+            ApplyButton.IsEnabled = error == null;
+            StatusText.Text = error ?? "支持原规则中的全部 " + _extensions.Count + " 个扩展名。";
         }
 
         private void OnApply(object sender, RoutedEventArgs e)
@@ -150,33 +147,23 @@ namespace EverDefault.App
                 return;
             }
 
-            if (_scannedApp == null
-                || !string.Equals(_scannedApp.ExePath, app.ExePath, StringComparison.OrdinalIgnoreCase))
+            if (!AppTargetDraft.SameApp(_scannedApp, app))
             {
                 StatusText.Text = "应用已更改，请先点“扫描”生成预览。";
                 ApplyButton.IsEnabled = false;
                 return;
             }
 
-            var extensions = new List<string>();
-            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var row in _rows)
+            var error = AppTargetDraft.RetargetError(_extensions, _rows);
+            if (error != null)
             {
-                if (string.IsNullOrEmpty(row.ProgId))
-                    continue;
-
-                extensions.Add(row.Extension);
-                map[row.Extension] = row.ProgId;
-            }
-
-            if (extensions.Count == 0)
-            {
-                StatusText.Text = "该应用没有为任何扩展名注册打开方式。";
+                StatusText.Text = error;
+                ApplyButton.IsEnabled = false;
                 return;
             }
 
-            Extensions = extensions;
-            ProgIdMap = map;
+            Extensions = new List<string>(_extensions);
+            ProgIdMap = _rows.ToDictionary(row => row.Extension, row => row.ProgId, StringComparer.OrdinalIgnoreCase);
             AppName = app.DisplayName;
             AppPath = app.ExePath;
             DialogResult = true;

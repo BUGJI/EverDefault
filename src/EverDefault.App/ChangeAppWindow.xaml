@@ -28,7 +28,7 @@
             <Button x:Name="ScanButton" Content="扫描" Width="64" Margin="6,0,0,0" Click="OnScan" />
         </StackPanel>
 
-        <TextBlock x:Name="StatusText" Grid.Row="2" Style="{StaticResource HintText}"
+        <TextBlock x:Name="StatusText" Grid.Row="2" Style="{StaticResource HintText}" TextWrapping="Wrap"
                    Margin="0,8,0,6" Text="选择新应用后点“扫描”。" />
 
         <ListBox x:Name="PreviewList" Grid.Row="3">

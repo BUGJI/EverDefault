@@ -38,6 +38,7 @@ namespace EverDefault.Service.Hosting
         private readonly Action<RuleBase, IRuleModuleHandler> _onChanged;
         private readonly Action<string> _trace;
         private readonly WatcherFactory _factory;
+        private WatchDispatch _dispatch;
         private long _generation;
         private bool _disposed;
 
@@ -95,10 +96,16 @@ namespace EverDefault.Service.Hosting
                     return;
 
                 var generation = Interlocked.Read(ref _generation);
+                var dispatch = new WatchDispatch((rule, handler) =>
+                {
+                    if (Interlocked.Read(ref _generation) == generation)
+                        _onChanged?.Invoke(rule, handler);
+                }, _trace);
+                _dispatch = dispatch;
                 foreach (var plan in plans ?? new List<WatchPlan>())
                 {
                     if (plan != null && plan.Rule != null && plan.Target != null)
-                        StartWatcher(plan, generation);
+                        StartWatcher(plan, generation, dispatch);
                 }
             }
         }
@@ -115,6 +122,8 @@ namespace EverDefault.Service.Hosting
 
         private List<Registration> DetachRegistrations()
         {
+            _dispatch?.Dispose();
+            _dispatch = null;
             lock (_sync)
             {
                 var copy = _registrations.ToList();
@@ -138,7 +147,7 @@ namespace EverDefault.Service.Hosting
             }
         }
 
-        private void StartWatcher(WatchPlan plan, long generation)
+        private void StartWatcher(WatchPlan plan, long generation, WatchDispatch dispatch)
         {
             RegPath path;
             try
@@ -163,6 +172,8 @@ namespace EverDefault.Service.Hosting
                 try
                 {
                     watcher = _factory(path.Hive, subKey);
+                    if (watcher == null)
+                        throw new InvalidOperationException("Watcher factory returned no watcher.");
                 }
                 catch (RegistryWatchException ex)
                 {
@@ -215,19 +226,16 @@ namespace EverDefault.Service.Hosting
 
             var registration = new Registration
             {
-                Rule = plan.Rule,
-                Handler = plan.Handler,
                 Watcher = watcher,
                 RequestedPath = plan.Target.KeyPath,
-                EffectivePath = effectivePath,
-                Diagnostic = diagnostic
+                EffectivePath = effectivePath
             };
-
-            watcher.Changed += (sender, args) => OnWatcherChanged(registration, generation);
-            watcher.Error += (sender, args) => OnWatcherError(registration, args != null ? args.Error : null);
 
             try
             {
+                var signal = dispatch.For(plan.Rule, plan.Handler);
+                watcher.Changed += (sender, args) => signal();
+                watcher.Error += (sender, args) => OnWatcherError(registration, args?.Error, generation);
                 watcher.Start();
             }
             catch (Exception ex)
@@ -254,26 +262,7 @@ namespace EverDefault.Service.Hosting
                 Raise(diagnostic.ToString());
         }
 
-        private void OnWatcherChanged(Registration registration, long generation)
-        {
-            if (Interlocked.CompareExchange(ref registration.Pending, 1, 0) != 0)
-                return;
-
-            ThreadPool.QueueUserWorkItem(_ =>
-            {
-                Thread.Sleep(500); // debounce
-                Interlocked.Exchange(ref registration.Pending, 0);
-
-                if (Interlocked.Read(ref _generation) != generation)
-                    return; // watcher was replaced while this callback was queued
-
-                var handler = _onChanged;
-                if (handler != null)
-                    handler(registration.Rule, registration.Handler);
-            });
-        }
-
-        private void OnWatcherError(Registration registration, RegistryWatchException error)
+        private void OnWatcherError(Registration registration, RegistryWatchException error, long generation)
         {
             if (error == null)
                 return;
@@ -283,7 +272,8 @@ namespace EverDefault.Service.Hosting
                 registration.EffectivePath,
                 error.Kind.ToString(),
                 error.Win32Error,
-                error.Message);
+                error.Message,
+                generation);
         }
 
         private void RecordFailure(
@@ -291,7 +281,8 @@ namespace EverDefault.Service.Hosting
             string effectivePath,
             string failureKind,
             int win32Error,
-            string reason)
+            string reason,
+            long? generation = null)
         {
             var diagnostic = new WatchDiagnostic
             {
@@ -304,7 +295,11 @@ namespace EverDefault.Service.Hosting
             };
 
             lock (_sync)
+            {
+                if (generation.HasValue && Interlocked.Read(ref _generation) != generation.Value)
+                    return;
                 _diagnostics.Add(diagnostic);
+            }
 
             Raise("watch registration failed for '" + requestedPath + "' ("
                   + failureKind + (win32Error != 0 ? ", Win32 " + win32Error : string.Empty)
@@ -377,13 +372,9 @@ namespace EverDefault.Service.Hosting
 
         private sealed class Registration
         {
-            public RuleBase Rule;
-            public IRuleModuleHandler Handler;
             public RegistryWatcher Watcher;
             public string RequestedPath;
             public string EffectivePath;
-            public WatchDiagnostic Diagnostic;
-            public int Pending;
         }
     }
 }

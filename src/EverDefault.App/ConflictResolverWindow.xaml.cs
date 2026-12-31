@@ -1,9 +1,7 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Windows;
 using EverDefault.Core.Model;
-using EverDefault.Ipc;
 
 namespace EverDefault.App
 {
@@ -36,6 +34,7 @@ namespace EverDefault.App
     public partial class ConflictResolverWindow : DialogWindow
     {
         private readonly IAppHost _host;
+        private readonly ConflictResolution _resolution;
 
         public ConflictResolverWindow(IAppHost host, IEnumerable<RuleBase> rules, IEnumerable<Guid> ids)
         {
@@ -43,37 +42,28 @@ namespace EverDefault.App
             InitializeComponent();
             WindowSizing.Clamp(this);
 
-            var wanted = new HashSet<Guid>(ids ?? Enumerable.Empty<Guid>());
-            var rows = (rules ?? Enumerable.Empty<RuleBase>())
-                .Where(r => wanted.Contains(r.Id))
-                .Select(r => new ConflictRow(r))
-                .ToList();
-
-            RuleList.ItemsSource = rows;
+            _resolution = new ConflictResolution(host, rules, ids);
+            RuleList.ItemsSource = _resolution.Rows;
+            Closed += (sender, args) => _resolution.Close();
         }
 
         private async void OnDisable(object sender, RoutedEventArgs e)
         {
-            var button = sender as System.Windows.Controls.Button;
-            var row = button == null ? null : button.DataContext as ConflictRow;
-            if (row == null)
+            var row = (sender as FrameworkElement)?.DataContext as ConflictRow;
+            if (!_resolution.CanDisable(row))
                 return;
 
-            row.Rule.Enabled = false;
-            var response = await _host.SendAsync(IpcProtocol.CommandSaveRule, RuleCodec.Serialize(row.Rule));
-            if (!response.Success)
-            {
-                _host.ShowWarning("停用失败：" + response.Error);
+            RuleList.IsEnabled = false;
+            var warning = await _resolution.DisableAsync(row);
+            if (_resolution.Closed)
                 return;
-            }
 
-            var rows = (RuleList.ItemsSource as IEnumerable<ConflictRow>)
-                .Where(r => !ReferenceEquals(r, row))
-                .ToList();
-            RuleList.ItemsSource = rows;
-
-            if (rows.Count == 0)
-                DialogResult = true;
+            RuleList.ItemsSource = _resolution.Rows;
+            RuleList.IsEnabled = true;
+            if (_resolution.Rows.Count == 0)
+                DialogResult = warning == null;
+            if (warning != null)
+                _host.ShowWarning(warning);
         }
     }
 }

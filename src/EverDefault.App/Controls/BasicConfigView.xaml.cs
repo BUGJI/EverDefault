@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
@@ -106,7 +107,11 @@ namespace EverDefault.App
 
         public bool CanRemove
         {
-            get { return Entry.Risk != NameSpaceRiskLevel.Protected; }
+            get
+            {
+                return Risk == NameSpaceRiskLevel.Safe || Risk == NameSpaceRiskLevel.Optional ||
+                    Risk == NameSpaceRiskLevel.Caution;
+            }
         }
 
         public bool IsSelected
@@ -129,9 +134,14 @@ namespace EverDefault.App
     public partial class BasicConfigView : UserControl
     {
         private IAppHost _host;
-        private readonly ObservableCollection<AppInfo> _apps = new ObservableCollection<AppInfo>();
+        private ObservableCollection<AppInfo> _apps = new ObservableCollection<AppInfo>();
+        private readonly BasicScanState _scans = new BasicScanState();
+        private bool _applicationsLoaded;
+        private bool _bindingPicker;
         private readonly DispatcherTimer _previewTimer;
         private readonly List<ExtensionOption> _extensionOptions = new List<ExtensionOption>();
+        private readonly Dictionary<string, ExtensionOption> _extensionIndex =
+            new Dictionary<string, ExtensionOption>(StringComparer.OrdinalIgnoreCase);
         private List<NameSpaceOption> _nsOptions = new List<NameSpaceOption>();
 
         private RuleModule _module = RuleModule.DefaultApp;
@@ -139,7 +149,7 @@ namespace EverDefault.App
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private AppInfo _scannedApp;
         private DefaultAppRule _loadedApp;
-        private int _selectionVersion;
+        private AppInfo _failedApp;
         private bool _initialized;
 
         public BasicConfigView()
@@ -166,37 +176,58 @@ namespace EverDefault.App
             AppBox.ItemsSource = _apps;
             AppBox.SelectionChanged += OnAppInputChanged;
             AppBox.AddHandler(TextBox.TextChangedEvent, new TextChangedEventHandler(OnAppInputChanged), true);
-            _ = LoadApplicationsAsync();
+            _scans.Formats.BusyChanged += busy => ScanAppButton.IsEnabled = !busy;
+            _scans.Namespaces.BusyChanged += busy => ScanNameSpaceButton.IsEnabled = !busy;
+            Loaded += (sender, args) =>
+            {
+                EnsureApplications();
+                UpdatePreviews();
+            };
+            Unloaded += (sender, args) =>
+            {
+                _previewTimer.Stop();
+                CancelRequests();
+            };
 
             _initialized = true;
             UpdateModeVisibility();
-            UpdatePreviewsNow();
         }
 
-        private async System.Threading.Tasks.Task LoadApplicationsAsync()
+        private void CancelRequests()
         {
+            if (_scans.Formats.Busy) AppStatusText.Text = "程序选择已更改，请重新扫描。";
+            if (_scans.Namespaces.Busy) NsStatusText.Text = "请重新扫描此电脑。";
+            _scans.Reset();
+        }
+
+        private void EnsureApplications()
+        {
+            if (!IsLoaded || _applicationsLoaded || _module != RuleModule.DefaultApp ||
+                SpecificAppRadio.IsChecked != true || ExistingHint.Visibility == Visibility.Visible) return;
+            // The installed-app list is optional. Browsing remains available on failure.
+            _ = _scans.Applications.RunAsync(AppScanner.LoadApplicationsAsync, BindApplications, _ => { });
+        }
+
+        private void BindApplications(List<AppInfo> apps)
+        {
+            if (apps == null) return;
+            var text = AppBox.Text;
+            // Keep explicit picks. Free text may become ambiguous once other
+            // applications with the same display name have arrived.
+            var selected = AppBox.SelectedItem as AppInfo;
+            if (!ReferenceEquals(selected, SelectedApp())) selected = null;
+            _bindingPicker = true;
             try
             {
-                var apps = await AppScanner.LoadApplicationsAsync();
-                if (apps == null || apps.Count == 0)
-                    return;
-
-                var text = AppBox.Text;
-                var selected = SelectedApp();
-
-                _apps.Clear();
-                foreach (var app in apps)
-                    _apps.Add(app);
-
+                _apps = new ObservableCollection<AppInfo>(BasicScanState.MergeApplications(apps, _apps));
+                AppBox.ItemsSource = _apps;
                 if (selected != null)
                     SelectApp(selected);
-                else if (!string.IsNullOrWhiteSpace(text))
-                    AppBox.Text = text;
+                else AppBox.Text = text;
+                _applicationsLoaded = true;
             }
-            catch (Exception)
-            {
-                // The list is optional; the user can still browse for an executable.
-            }
+            finally { _bindingPicker = false; }
+            UpdatePreviews();
         }
 
         public event EventHandler AdvancedRequested;
@@ -205,15 +236,22 @@ namespace EverDefault.App
 
         public void SetHost(IAppHost host)
         {
+            if (ReferenceEquals(_host, host)) return;
+            CancelRequests();
+            ClearNameSpaces();
             _host = host;
+            EnsureApplications();
         }
 
         public void Configure(RuleModule module)
         {
+            CancelRequests();
+            ClearNameSpaces();
             _module = module;
             AppSection.Visibility = module == RuleModule.DefaultApp ? Visibility.Visible : Visibility.Collapsed;
             NameSpaceSection.Visibility = module == RuleModule.NameSpace ? Visibility.Visible : Visibility.Collapsed;
             ExistingHint.Visibility = Visibility.Collapsed;
+            EnsureApplications();
             UpdatePreviews();
         }
 
@@ -222,7 +260,9 @@ namespace EverDefault.App
             if (!_initialized)
                 return;
 
-            _selectionVersion++;
+            CancelRequests();
+            ClearNameSpaces();
+            _failedApp = null;
             ExistingHint.Visibility = Visibility.Collapsed;
 
             var app = rule as DefaultAppRule;
@@ -273,6 +313,7 @@ namespace EverDefault.App
                 AppStatusText.Text = "已载入现有保护。修改后保存即可。";
                 RefreshExtensionList();
                 UpdateModeVisibility();
+                EnsureApplications();
                 UpdatePreviews();
                 return;
             }
@@ -361,7 +402,8 @@ namespace EverDefault.App
                 return null;
             }
 
-            if (!ScanAppButton.IsEnabled || (_scannedApp != null && !AppTargetDraft.SameApp(_scannedApp, app)))
+            if (_scans.Formats.Busy || AppTargetDraft.SameApp(_failedApp, app) ||
+                (_scannedApp != null && !AppTargetDraft.SameApp(_scannedApp, app)))
             {
                 error = "请先完成所选应用的扫描，避免使用其他程序的打开方式。";
                 return null;
@@ -369,30 +411,10 @@ namespace EverDefault.App
             var unchanged = AppTargetDraft.UnchangedFiles(_loadedApp, extensions);
             if (unchanged != null) return new List<RuleBase> { unchanged };
 
-            var supported = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            var missing = new List<string>();
-            var fallbackProgId = AppFormats.ResolveApplicationProgId(app.ExeName, app.ExePath);
-
-            foreach (var ext in extensions)
+            var selection = ResolveFormats(app, extensions);
+            if (selection.Missing.Count > 0)
             {
-                string progId;
-                if (_appProgIdMap.TryGetValue(ext, out progId) && !string.IsNullOrWhiteSpace(progId))
-                {
-                    supported[ext] = progId;
-                }
-                else if (!string.IsNullOrWhiteSpace(fallbackProgId))
-                {
-                    supported[ext] = fallbackProgId;
-                }
-                else
-                {
-                    missing.Add(ext);
-                }
-            }
-
-            if (missing.Count > 0)
-            {
-                error = "无法确定以下文件类型的打开方式：" + string.Join(", ", missing)
+                error = "无法确定以下文件类型的打开方式：" + string.Join(", ", selection.Missing)
                         + "。可点“扫描支持的格式”重试，或到“高级配置”手动填写 ProgId。";
                 return null;
             }
@@ -405,7 +427,7 @@ namespace EverDefault.App
                 null,
                 null,
                 null,
-                supported,
+                selection.Supported,
                 true,
                 true);
 
@@ -416,6 +438,11 @@ namespace EverDefault.App
         private List<RuleBase> BuildNameSpaces(out string error)
         {
             error = null;
+            if (_scans.Namespaces.Busy)
+            {
+                error = "请等待此电脑扫描或恢复完成。";
+                return null;
+            }
             var selected = _nsOptions.Where(o => o.IsSelected).ToList();
             if (selected.Count == 0)
             {
@@ -475,16 +502,15 @@ namespace EverDefault.App
 
         private void BuildExtensions()
         {
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var group in FormatGroups.All)
             {
                 foreach (var raw in group.Extensions)
                 {
                     var ext = DefaultAppRule.NormalizeExtension(raw);
-                    if (ext == null || !seen.Add(ext))
+                    if (ext == null || _extensionIndex.ContainsKey(ext))
                         continue;
 
-                    _extensionOptions.Add(new ExtensionOption(ext, group.Name));
+                    AddExtension(ext, group.Name);
                 }
             }
 
@@ -496,7 +522,9 @@ namespace EverDefault.App
             if (!_initialized)
                 return;
 
+            CancelRequests();
             UpdateModeVisibility();
+            EnsureApplications();
             UpdatePreviews();
         }
 
@@ -512,14 +540,16 @@ namespace EverDefault.App
 
         private void OnBrowse(object sender, RoutedEventArgs e)
         {
+            var context = _scans.Context;
             var app = AppScanner.Browse(Window.GetWindow(this), _apps);
-            if (app == null)
+            if (app == null || context != _scans.Context)
                 return;
 
-            AppBox.Items.Refresh();
+            _scans.Formats.Cancel();
             SelectApp(app);
             _loadedApp = null;
             _scannedApp = null;
+            _failedApp = null;
             _appProgIdMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             AppStatusText.Text = "已选择：" + app.ExePath + "，点“扫描支持的格式”。";
             UpdatePreviews();
@@ -527,6 +557,8 @@ namespace EverDefault.App
 
         private async void OnScanApp(object sender, RoutedEventArgs e)
         {
+            if (!IsLoaded || _module != RuleModule.DefaultApp || SpecificAppRadio.IsChecked != true ||
+                _scans.Formats.Busy) return;
             var app = SelectedApp();
             if (app == null)
             {
@@ -534,18 +566,15 @@ namespace EverDefault.App
                 return;
             }
 
-            ScanAppButton.IsEnabled = false;
-            var version = _selectionVersion;
             AppStatusText.Text = "正在扫描 " + (app.ExeName ?? app.DisplayName) + " ...";
-
-            try
+            await _scans.Formats.RunAsync(() => ScanFormatsAsync(app), result =>
             {
-                var groups = await AppScanner.ScanAsync(app);
-                if (!AppTargetDraft.ScanMatches(app, version, SelectedApp(), _selectionVersion)) return;
-                _appProgIdMap = AppFormats.FlattenByExtension(groups);
+                if (!AppTargetDraft.SameApp(app, SelectedApp())) return;
+                _appProgIdMap = result.Mappings;
                 _loadedApp = null;
                 _scannedApp = app;
-                var fallbackProgId = AppFormats.ResolveApplicationProgId(app.ExeName, app.ExePath);
+                _failedApp = null;
+                var fallbackProgId = result.Fallback;
                 if (_appProgIdMap.Count == 0)
                 {
                     AppStatusText.Text = fallbackProgId == null
@@ -559,29 +588,49 @@ namespace EverDefault.App
                         : "已找到 " + _appProgIdMap.Count + " 种文件类型；其余勾选格式将使用应用级打开方式（"
                           + fallbackProgId + "）。";
                 }
-            }
-            catch (Exception ex)
+                UpdatePreviews();
+            }, ex =>
             {
-                if (version == _selectionVersion) AppStatusText.Text = "扫描失败：" + ex.Message;
-            }
-            finally
-            {
-                ScanAppButton.IsEnabled = true;
-            }
+                if (!AppTargetDraft.SameApp(app, SelectedApp())) return;
+                _failedApp = app;
+                AppStatusText.Text = "扫描失败：" + ex.Message;
+                UpdatePreviews();
+            });
+        }
 
-            RefreshExtensionList();
-            UpdatePreviews();
+        private static async Task<(Dictionary<string, string> Mappings, string Fallback)> ScanFormatsAsync(AppInfo app)
+        {
+            var groups = await AppScanner.ScanAsync(app).ConfigureAwait(false);
+            return (AppFormats.FlattenByExtension(groups),
+                AppFormats.ResolveApplicationProgId(app.ExeName, app.ExePath));
+        }
+
+        private BasicFormatSelection ResolveFormats(AppInfo app, List<string> extensions)
+        {
+            return new BasicFormatSelection(extensions, _appProgIdMap,
+                () => app == null ? null : AppFormats.ResolveApplicationProgId(app.ExeName, app.ExePath));
         }
 
         private void OnAppInputChanged(object sender, RoutedEventArgs e)
         {
-            _selectionVersion++;
-            if (!_initialized) return;
+            if (!_initialized || _bindingPicker) return;
+            _scans.Formats.Cancel();
             AppStatusText.Text = "已更改程序选择，可重新扫描支持的格式。";
             UpdatePreviews();
         }
 
         private void SelectApp(AppInfo app)
+        {
+            bool previous = _bindingPicker;
+            _bindingPicker = true;
+            try
+            {
+                BindSelection(app);
+            }
+            finally { _bindingPicker = previous; }
+        }
+
+        private void BindSelection(AppInfo app)
         {
             var match = _apps.FirstOrDefault(a => AppTargetDraft.SameApp(app, a));
             if (match == null)
@@ -652,7 +701,7 @@ namespace EverDefault.App
 
             if (check.IsChecked == true)
             {
-                if (option.Entry.Risk == NameSpaceRiskLevel.Protected)
+                if (!option.CanRemove)
                 {
                     option.IsSelected = false;
                     check.IsChecked = false;
@@ -683,32 +732,41 @@ namespace EverDefault.App
             await ScanNameSpacesAsync();
         }
 
-        private async System.Threading.Tasks.Task ScanNameSpacesAsync()
+        private void ClearNameSpaces()
         {
-            if (_host == null || !_host.ServiceRunning)
+            _nsOptions.Clear();
+            NsList.ItemsSource = null;
+            UpdatePreviews();
+        }
+
+        private async Task ScanNameSpacesAsync()
+        {
+            if (!IsLoaded || _module != RuleModule.NameSpace || _scans.Namespaces.Busy) return;
+            var host = _host;
+            // A failed refresh must never leave stale cleanup targets selectable.
+            ClearNameSpaces();
+            if (host == null || !host.ServiceRunning)
             {
                 NsStatusText.Text = "后台服务未运行，无法扫描。";
                 return;
             }
 
-            ScanNameSpaceButton.IsEnabled = false;
             NsStatusText.Text = "正在扫描此电脑...";
-
-            try
+            await _scans.Namespaces.RunAsync(() => host.SendAsync(IpcProtocol.CommandScanNamespaces), response =>
             {
-                var response = await _host.SendAsync(IpcProtocol.CommandScanNamespaces);
-                if (!response.Success)
+                if (!host.ServiceRunning || response?.Success != true)
                 {
-                    NsStatusText.Text = "扫描失败：" + response.Error;
+                    NsStatusText.Text = "扫描失败：" + (response?.Error ?? "后台未返回有效结果。");
                     return;
                 }
 
                 var result = PipeJson.Deserialize<NameSpaceScanResult>(response.Payload);
-                var entries = result == null || result.Entries == null
-                    ? new List<NameSpaceScanEntry>()
-                    : result.Entries;
-
-                _nsOptions = entries.Select(entry => new NameSpaceOption(entry)).ToList();
+                if (result?.Entries == null || result.Entries.Any(entry => entry == null))
+                {
+                    NsStatusText.Text = "扫描失败：后台未返回完整的项目列表。";
+                    return;
+                }
+                _nsOptions = result.Entries.Select(entry => new NameSpaceOption(entry)).ToList();
                 RefreshNameSpaceList();
 
                 if (_nsOptions.Count == 0)
@@ -720,22 +778,17 @@ namespace EverDefault.App
                     var safe = _nsOptions.Count(o => o.Entry.Risk == NameSpaceRiskLevel.Safe);
                     var optional = _nsOptions.Count(o => o.Entry.Risk == NameSpaceRiskLevel.Optional);
                     var caution = _nsOptions.Count(o => o.Entry.Risk == NameSpaceRiskLevel.Caution);
-                    var locked = _nsOptions.Count(o => o.Entry.Risk == NameSpaceRiskLevel.Protected);
+                    var locked = _nsOptions.Count - safe - optional - caution;
                     NsStatusText.Text = "发现 " + _nsOptions.Count + " 个项目：安全可清理 "
                         + safe + "、需确认 " + optional + "、谨慎 " + caution
                         + "、系统项 " + locked + "（已锁定）。";
                 }
-            }
-            catch (Exception ex)
+                UpdatePreviews();
+            }, ex =>
             {
+                ClearNameSpaces();
                 NsStatusText.Text = "扫描失败：" + ex.Message;
-            }
-            finally
-            {
-                ScanNameSpaceButton.IsEnabled = true;
-            }
-
-            UpdatePreviews();
+            });
         }
 
         private void OnNsSearchChanged(object sender, TextChangedEventArgs e)
@@ -761,7 +814,7 @@ namespace EverDefault.App
         {
             if (filter == "safe" && option.Entry.Risk != NameSpaceRiskLevel.Safe)
                 return false;
-            if (filter == "nosystem" && option.Entry.Risk == NameSpaceRiskLevel.Protected)
+            if (filter == "nosystem" && !option.CanRemove)
                 return false;
 
             if (query.Length == 0)
@@ -801,48 +854,44 @@ namespace EverDefault.App
 
         private async void OnRestoreNameSpace(object sender, RoutedEventArgs e)
         {
-            if (_host == null || !_host.ServiceRunning)
+            if (!IsLoaded || _module != RuleModule.NameSpace || _scans.Namespaces.Busy) return;
+            var context = _scans.Context;
+            var host = _host;
+            if (host == null || !host.ServiceRunning)
             {
                 NsStatusText.Text = "后台服务未运行，无法恢复。";
                 return;
             }
 
-            if (!_host.Confirm(
+            if (!host.Confirm(
                 "恢复最近一次清理？\n\n"
                 + "如果对应的清理规则仍在启用，恢复后可能会被再次移除。",
-                "恢复", false))
+                "恢复", false) || context != _scans.Context || !host.ServiceRunning || _scans.Namespaces.Busy)
                 return;
 
-            IpcResponse response;
-            try
+            ClearNameSpaces();
+            NsStatusText.Text = "正在恢复上次清理...";
+            bool refresh = false;
+            await _scans.Namespaces.RunAsync(() => host.SendAsync(IpcProtocol.CommandRestoreLatestNameSpaceBackup), response =>
             {
-                response = await _host.SendAsync(IpcProtocol.CommandRestoreLatestNameSpaceBackup);
-            }
-            catch (Exception ex)
+                var result = response?.Success == true
+                    ? PipeJson.Deserialize<NameSpaceRestoreResult>(response.Payload) : null;
+                if (result == null)
+                {
+                    NsStatusText.Text = "无法确认恢复结果，请重新扫描此电脑。";
+                    host.ShowWarning(response?.Error ?? "恢复请求没有返回结果。");
+                    return;
+                }
+                refresh = true;
+                if (result.Success) host.ShowInfo(result.Message);
+                else host.ShowWarning(result.Message);
+            }, ex =>
             {
-                _host.ShowWarning("恢复失败：" + ex.Message);
-                return;
-            }
+                NsStatusText.Text = "无法确认恢复结果，请重新扫描此电脑。";
+                host.ShowWarning("恢复失败：" + ex.Message);
+            });
 
-            if (!response.Success)
-            {
-                _host.ShowWarning("恢复失败：" + response.Error);
-                return;
-            }
-
-            var result = PipeJson.Deserialize<NameSpaceRestoreResult>(response.Payload);
-            if (result == null)
-            {
-                _host.ShowWarning("恢复请求没有返回结果。");
-                return;
-            }
-
-            if (result.Success)
-                _host.ShowInfo(result.Message);
-            else
-                _host.ShowWarning(result.Message);
-
-            await ScanNameSpacesAsync();
+            if (refresh && context == _scans.Context) await ScanNameSpacesAsync();
         }
 
         private void OnGoAdvanced(object sender, RoutedEventArgs e)
@@ -854,7 +903,7 @@ namespace EverDefault.App
 
         private void UpdatePreviews()
         {
-            if (!_initialized)
+            if (!_initialized || !IsLoaded)
                 return;
 
             _previewTimer.Stop();
@@ -863,7 +912,7 @@ namespace EverDefault.App
 
         private void UpdatePreviewsNow()
         {
-            if (!_initialized || ExistingHint.Visibility == Visibility.Visible)
+            if (!_initialized || !IsLoaded || ExistingHint.Visibility == Visibility.Visible)
                 return;
 
             if (_module == RuleModule.DefaultApp)
@@ -904,34 +953,15 @@ namespace EverDefault.App
                 else
                 {
                     var app = SelectedApp();
-                    if (_scannedApp != null && !AppTargetDraft.SameApp(_scannedApp, app))
+                    if (AppTargetDraft.SameApp(_failedApp, app) ||
+                        (_scannedApp != null && !AppTargetDraft.SameApp(_scannedApp, app)))
                     {
                         Preview.ShowMessage("\uE8B7", "程序选择已变更", "请重新扫描所选应用支持的格式。", string.Empty);
                         return;
                     }
-                    var fallbackProgId = app == null
-                        ? null
-                        : AppFormats.ResolveApplicationProgId(app.ExeName, app.ExePath);
-                    var covered = new List<string>();
-                    var missing = new List<string>();
-                    var usedFallback = false;
-                    foreach (var ext in extensions)
-                    {
-                        string progId;
-                        if (_appProgIdMap.TryGetValue(ext, out progId) && !string.IsNullOrWhiteSpace(progId))
-                        {
-                            covered.Add(ext);
-                        }
-                        else if (!string.IsNullOrWhiteSpace(fallbackProgId))
-                        {
-                            covered.Add(ext);
-                            usedFallback = true;
-                        }
-                        else
-                        {
-                            missing.Add(ext);
-                        }
-                    }
+                    var selection = ResolveFormats(app, extensions);
+                    var covered = selection.Covered;
+                    var missing = selection.Missing;
 
                     string hint;
                     if (app == null)
@@ -943,9 +973,9 @@ namespace EverDefault.App
                     else if (missing.Count > 0)
                         hint = "将保护 " + covered.Count + " 个文件类型；以下格式缺少 ProgId："
                                + string.Join(", ", missing) + "。";
-                    else if (usedFallback)
+                    else if (!string.IsNullOrWhiteSpace(selection.Fallback))
                         hint = "将保护 " + covered.Count + " 个文件类型；未单独注册的格式使用应用级打开方式（"
-                               + fallbackProgId + "）。";
+                               + selection.Fallback + "）。";
                     else
                         hint = "将保护 " + covered.Count + " 个已勾选的文件类型。";
 
@@ -1005,15 +1035,17 @@ namespace EverDefault.App
 
         private void SelectExtension(string extension, bool selected)
         {
-            var option = _extensionOptions.FirstOrDefault(o => string.Equals(
-                o.Extension, extension, StringComparison.OrdinalIgnoreCase));
-            if (option == null)
-            {
-                option = new ExtensionOption(extension, "其他");
-                _extensionOptions.Add(option);
-            }
-
+            if (!_extensionIndex.TryGetValue(extension, out var option))
+                option = AddExtension(extension, "其他");
             option.IsSelected = selected;
+        }
+
+        private ExtensionOption AddExtension(string extension, string category)
+        {
+            var option = new ExtensionOption(extension, category);
+            _extensionIndex.Add(extension, option);
+            _extensionOptions.Add(option);
+            return option;
         }
     }
 }

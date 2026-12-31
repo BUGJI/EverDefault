@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -21,6 +22,7 @@ namespace EverDefault.Persistence
         private const int CompactionBatch = 256;
         private const int MaxRecordChars = 16 * 1024 * 1024;
         private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
+        private static readonly byte[] NewLine = Utf8.GetBytes(Environment.NewLine);
 
         private static readonly JsonSerializerSettings LineSettings = new JsonSerializerSettings
         {
@@ -33,7 +35,13 @@ namespace EverDefault.Persistence
 
         private readonly object _sync = new object();
         private readonly string _path;
+        private readonly JsonSerializer _serializer = JsonSerializer.Create(LineSettings);
+        private readonly byte[] _appendBuffer = new byte[4096];
+        private StringWriter _line = new StringWriter(CultureInfo.InvariantCulture);
         private List<ChangeLogEntry> _cache;
+        private Dictionary<Guid, List<ChangeLogEntry>> _byRule;
+        private DateTime _oldestUtc = DateTime.MaxValue;
+        private Dictionary<ChangeLogEntry, string> _compactedLines;
         private long _lastId;
         private bool _needsSeparator;
         private bool _preserveOnRewrite;
@@ -94,10 +102,8 @@ namespace EverDefault.Persistence
                     stored.Utc = DateTime.UtcNow;
                 else if (stored.Utc.Kind == DateTimeKind.Local)
                     stored.Utc = stored.Utc.ToUniversalTime();
-
-                var json = JsonConvert.SerializeObject(stored, Formatting.None, LineSettings);
-                if (json.Length > MaxRecordChars)
-                    throw new InvalidDataException("Log entry exceeds the maximum recoverable line length.");
+                else if (stored.Utc.Kind == DateTimeKind.Unspecified)
+                    stored.Utc = DateTime.SpecifyKind(stored.Utc, DateTimeKind.Utc);
 
                 // Compact with the new entry in a single replacement. A failed rewrite
                 // cannot report an append failure after its record was already durable.
@@ -105,12 +111,14 @@ namespace EverDefault.Persistence
                 {
                     var next = list.GetRange(list.Count - HardMaxEntries + 1, HardMaxEntries - 1);
                     next.Add(stored);
-                    Rewrite(next);
+                    Rewrite(next, compact: true);
                 }
                 else
                 {
-                    AppendLine(json);
+                    AppendLine(SerializeLine(stored));
                     list.Add(stored);
+                    if (_byRule != null) Index(_byRule, stored);
+                    if (stored.Utc < _oldestUtc) _oldestUtc = stored.Utc;
                 }
                 _lastId = stored.Id;
                 entry.Id = stored.Id;
@@ -125,41 +133,52 @@ namespace EverDefault.Persistence
         public IReadOnlyList<ChangeLogEntry> Query(int max = 500, Guid? ruleId = null)
         {
             if (max <= 0)
-                return new List<ChangeLogEntry>();
+                return Array.Empty<ChangeLogEntry>();
 
             lock (_sync)
             {
                 var list = Load();
-                var result = new List<ChangeLogEntry>(Math.Min(max, list.Count));
-                for (var i = list.Count - 1; i >= 0 && result.Count < max; i--)
+                if (ruleId.HasValue)
                 {
-                    var entry = list[i];
-                    if (ruleId.HasValue && entry.RuleId != ruleId.Value)
-                        continue;
-
-                    result.Add(Copy(entry));
+                    // Normal unfiltered polling never pays for an index.
+                    if (_byRule == null)
+                    {
+                        var index = new Dictionary<Guid, List<ChangeLogEntry>>();
+                        foreach (var row in list) Index(index, row);
+                        _byRule = index;
+                    }
+                    if (!_byRule.TryGetValue(ruleId.Value, out list))
+                        return Array.Empty<ChangeLogEntry>();
                 }
-
+                var result = new ChangeLogEntry[Math.Min(max, list.Count)];
+                for (int i = 0; i < result.Length; i++)
+                    result[i] = Copy(list[list.Count - 1 - i]);
                 return result;
             }
+        }
+
+        private static void Index(Dictionary<Guid, List<ChangeLogEntry>> index, ChangeLogEntry row)
+        {
+            if (!row.RuleId.HasValue) return;
+            if (!index.TryGetValue(row.RuleId.Value, out var rows))
+                index.Add(row.RuleId.Value, rows = new List<ChangeLogEntry>());
+            rows.Add(row);
         }
 
         public IReadOnlyList<ChangeLogEntry> QueryAfter(long afterId, int max)
         {
             if (max <= 0)
-                return new List<ChangeLogEntry>();
+                return Array.Empty<ChangeLogEntry>();
 
             lock (_sync)
             {
                 var list = Load();
+                if (afterId >= _lastId || list.Count == 0) return Array.Empty<ChangeLogEntry>();
                 var start = LowerBound(list, afterId);
                 var count = Math.Min(max, list.Count - start);
-                if (count <= 0)
-                    return new List<ChangeLogEntry>();
-
-                var result = new List<ChangeLogEntry>(count);
+                var result = new ChangeLogEntry[count];
                 for (var i = 0; i < count; i++)
-                    result.Add(Copy(list[start + i]));
+                    result[i] = Copy(list[start + i]);
                 return result;
             }
         }
@@ -184,17 +203,23 @@ namespace EverDefault.Persistence
             lock (_sync)
             {
                 var list = Load();
-                int retain = 0;
-                for (int i = list.Count - 1; i >= 0 && (maxKeep <= 0 || retain < maxKeep); i--)
-                    if (list[i].Utc >= cutoffUtc) retain++;
-
-                if (retain == list.Count) return 0;
-                var next = new List<ChangeLogEntry>(retain);
-                for (int i = list.Count - 1; i >= 0 && next.Count < retain; i--)
-                    if (list[i].Utc >= cutoffUtc) next.Add(list[i]);
-                next.Reverse();
+                var limit = maxKeep <= 0 ? list.Count : Math.Min(maxKeep, list.Count);
+                List<ChangeLogEntry> next;
+                if (_oldestUtc >= cutoffUtc)
+                {
+                    if (limit == list.Count) return 0;
+                    next = list.GetRange(list.Count - limit, limit);
+                }
+                else
+                {
+                    // The clock can move backwards; only IDs are ordered.
+                    next = new List<ChangeLogEntry>(limit);
+                    for (int i = list.Count - 1; i >= 0 && next.Count < limit; i--)
+                        if (list[i].Utc >= cutoffUtc) next.Add(list[i]);
+                    next.Reverse();
+                }
                 Rewrite(next);
-                return list.Count - retain;
+                return list.Count - next.Count;
             }
         }
 
@@ -206,6 +231,9 @@ namespace EverDefault.Persistence
                 try { File.Delete(_path); }
                 catch (DirectoryNotFoundException) { }
                 _cache = new List<ChangeLogEntry>();
+                _byRule = null;
+                _compactedLines = null;
+                _oldestUtc = DateTime.MaxValue;
                 _lastId = 0;
                 _needsSeparator = false;
                 _preserveOnRewrite = false;
@@ -270,12 +298,14 @@ namespace EverDefault.Persistence
             var list = replay.Finish();
             _preserveOnRewrite = replay.Incomplete;
             long previous = 0;
+            var oldest = DateTime.MaxValue;
             bool reindex = list.Count > 0 && list[list.Count - 1].Id >= long.MaxValue - list.Count - HardMaxEntries;
             foreach (var entry in list)
             {
                 if (reindex || entry.Id <= previous) entry.Id = previous + 1;
                 previous = entry.Id;
                 if (entry.Utc == default(DateTime)) entry.Utc = DateTime.UtcNow;
+                if (entry.Utc < oldest) oldest = entry.Utc;
             }
 
             // Even [] must be migrated before appending the first JSON line.
@@ -284,6 +314,7 @@ namespace EverDefault.Persistence
             else
             {
                 _cache = list;
+                _oldestUtc = oldest;
                 _lastId = previous;
             }
             return _cache;
@@ -294,17 +325,34 @@ namespace EverDefault.Persistence
         /// huge unterminated line. Keep the original file until an atomic rewrite
         /// can archive it. A normal, complete JSONL log is never rewritten on read.
         /// </summary>
-        private sealed class Replay
+        private sealed class Replay : IArrayPool<char>
         {
             private const int Window = HardMaxEntries + CompactionBatch;
             private const int MaxTextChars = 32 * 1024 * 1024;
             private List<ChangeLogEntry> _rows = new List<ChangeLogEntry>();
             private long _textChars;
             private bool _unordered;
+            private readonly JsonSerializer _lineReader = JsonSerializer.Create(LineSettings);
+            private char[] _readBuffer;
             public bool Incomplete { get; private set; }
+
+            // Each line still gets an independent parser so a broken row cannot
+            // poison the next one. Reuse just its scratch array within this replay.
+            public char[] Rent(int minimumLength)
+            {
+                var buffer = _readBuffer;
+                _readBuffer = null;
+                return buffer != null && buffer.Length >= minimumLength ? buffer : new char[minimumLength];
+            }
+
+            public void Return(char[] array)
+            {
+                if (array != null && array.Length <= 8192) _readBuffer = array;
+            }
 
             public void ReadLines(TextReader reader)
             {
+                _lineReader.CheckAdditionalContent = true;
                 var buffer = new char[8192];
                 var line = new StringBuilder();
                 bool skip = false;
@@ -336,7 +384,11 @@ namespace EverDefault.Persistence
             {
                 if (string.IsNullOrWhiteSpace(text)) return;
                 if (text.IndexOf('\u001a') >= 0 || text.IndexOf('\0') >= 0) { Incomplete = true; return; }
-                try { Add(JsonConvert.DeserializeObject<ChangeLogEntry>(text, LineSettings)); }
+                try
+                {
+                    using (var json = new JsonTextReader(new StringReader(text)) { ArrayPool = this })
+                        Add(_lineReader.Deserialize<ChangeLogEntry>(json));
+                }
                 catch (JsonException) { Incomplete = true; }
             }
 
@@ -414,10 +466,14 @@ namespace EverDefault.Persistence
             {
                 private readonly TextReader _reader;
                 private int _remaining;
+                private bool _invalidEncoding;
                 public RecordReader(TextReader reader) { _reader = reader; ResetLimit(); }
                 public void ResetLimit() { _remaining = MaxRecordChars + 4096; }
                 public override int Read(char[] buffer, int index, int count)
                 {
+                    // ResetLimit is called after earlier tokens buffered ahead of a
+                    // bad byte. It must never allow the next chunk to fill that gap.
+                    if (_invalidEncoding) throw new InvalidDataException("Invalid log encoding.");
                     if (_remaining == 0) throw new InvalidDataException("Log record too long.");
                     int read = _reader.Read(buffer, index, Math.Min(4096, Math.Min(count, _remaining)));
                     // A permissive JSON parser can accept raw control characters in
@@ -425,7 +481,7 @@ namespace EverDefault.Persistence
                     var bad = Array.IndexOf(buffer, '\u001a', index, read);
                     if (bad >= 0)
                     {
-                        _remaining = 0;
+                        _invalidEncoding = true;
                         if (bad == index) throw new InvalidDataException("Invalid log encoding.");
                         return bad - index;
                     }
@@ -451,9 +507,34 @@ namespace EverDefault.Persistence
             return low;
         }
 
+        // All serializers and buffers here are local to the store and protected
+        // by _sync. Validate the canonical line on rewrite too: omitted defaults
+        // and JSON escaping can expand a previously readable row past the limit.
+        private string SerializeLine(ChangeLogEntry entry)
+        {
+            var buffer = _line.GetStringBuilder();
+            try
+            {
+                _serializer.Serialize(_line, entry);
+                if (buffer.Length > MaxRecordChars)
+                    throw new InvalidDataException("Log entry exceeds the maximum recoverable line length.");
+                return buffer.ToString();
+            }
+            finally
+            {
+                if (buffer.Capacity > 65536) _line = new StringWriter(CultureInfo.InvariantCulture);
+                else buffer.Clear();
+            }
+        }
+
         private void AppendLine(string json)
         {
-            var bytes = Utf8.GetBytes((_needsSeparator ? Environment.NewLine : "") + json + Environment.NewLine);
+            int prefix = _needsSeparator ? NewLine.Length : 0;
+            int size = prefix + Utf8.GetByteCount(json) + NewLine.Length;
+            var bytes = size <= _appendBuffer.Length ? _appendBuffer : new byte[size];
+            if (prefix != 0) Buffer.BlockCopy(NewLine, 0, bytes, 0, prefix);
+            Utf8.GetBytes(json, 0, json.Length, bytes, prefix);
+            Buffer.BlockCopy(NewLine, 0, bytes, size - NewLine.Length, NewLine.Length);
             if (_writer == null)
             {
                 var directory = Path.GetDirectoryName(_path);
@@ -464,7 +545,7 @@ namespace EverDefault.Persistence
             long start = _writer.Position;
             try
             {
-                _writer.Write(bytes, 0, bytes.Length);
+                _writer.Write(bytes, 0, size);
                 _writer.Flush();
                 _needsSeparator = false;
             }
@@ -492,18 +573,34 @@ namespace EverDefault.Persistence
             if (writer != null) writer.Dispose();
         }
 
-        private void Rewrite(List<ChangeLogEntry> list)
+        private void Rewrite(List<ChangeLogEntry> list, bool compact = false)
         {
             CloseWriter();
+            // A saturated log rewrites nearly the same 10,000 immutable records
+            // every 257 appends. Cache only canonical lines from a full compaction,
+            // not the original untrusted JSON. Trim and maintenance release them.
+            var lines = compact ? new Dictionary<ChangeLogEntry, string>(list.Count) : null;
+            int remainingChars = 2 * 1024 * 1024;
+            var oldest = DateTime.MaxValue;
             JsonFile.WriteAtomic(_path, writer =>
             {
-                var serializer = JsonSerializer.Create(LineSettings);
                 foreach (var row in list)
                 {
-                    serializer.Serialize(writer, row);
-                    writer.WriteLine();
+                    string json;
+                    if (_compactedLines == null || !_compactedLines.TryGetValue(row, out json))
+                        json = SerializeLine(row);
+                    writer.WriteLine(json);
+                    if (row.Utc < oldest) oldest = row.Utc;
+                    if (lines != null && json.Length <= remainingChars && json.Length <= 8192)
+                    {
+                        lines.Add(row, json);
+                        remainingChars -= json.Length;
+                    }
                 }
             }, _preserveOnRewrite);
+            _compactedLines = lines;
+            _byRule = null;
+            _oldestUtc = oldest;
             _preserveOnRewrite = false;
             _needsSeparator = false;
             _cache = list;

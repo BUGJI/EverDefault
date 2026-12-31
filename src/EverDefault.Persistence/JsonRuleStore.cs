@@ -12,6 +12,7 @@ namespace EverDefault.Persistence
         private readonly object _sync = new object();
         private readonly string _path;
         private List<RuleBase> _cache;
+        private List<RuleBase> _ordered;
 
         public JsonRuleStore(string path)
         {
@@ -27,7 +28,9 @@ namespace EverDefault.Persistence
         {
             lock (_sync)
             {
-                return Load().OrderBy(r => r.Priority).ThenBy(r => r.Name).ToList();
+                if (_ordered == null)
+                    _ordered = Load().OrderBy(r => r.Priority).ThenBy(r => r.Name).ToList();
+                return RuleClone.CloneAll(_ordered);
             }
         }
 
@@ -35,40 +38,27 @@ namespace EverDefault.Persistence
         {
             lock (_sync)
             {
-                return Load().FirstOrDefault(r => r.Id == id);
+                return RuleClone.Clone(Load().FirstOrDefault(r => r.Id == id));
             }
         }
 
         public void Upsert(RuleBase rule)
         {
             if (rule == null) throw new ArgumentNullException(nameof(rule));
-
-            lock (_sync)
-            {
-                var list = Load();
-                var index = list.FindIndex(r => r.Id == rule.Id);
-                rule.UpdatedUtc = DateTime.UtcNow;
-                if (index >= 0)
-                    list[index] = rule;
-                else
-                    list.Add(rule);
-
-                Save(list);
-            }
+            UpsertMany(new[] { rule });
         }
 
         public void UpsertMany(IEnumerable<RuleBase> rules)
         {
-            if (rules == null)
-                return;
-
-            var incoming = rules.Where(r => r != null).ToList();
+            var incoming = RuleClone.CloneAll(rules);
             if (incoming.Count == 0)
                 return;
 
             lock (_sync)
             {
-                var list = Load();
+                // Existing rules are private and never edited in place. Only the list
+                // changes until the replacement file has been written successfully.
+                var list = new List<RuleBase>(Load());
                 var index = new Dictionary<Guid, int>(list.Count);
                 for (var i = 0; i < list.Count; i++)
                     index[list[i].Id] = i;
@@ -109,7 +99,7 @@ namespace EverDefault.Persistence
 
             lock (_sync)
             {
-                var list = Load();
+                var list = new List<RuleBase>(Load());
                 if (list.RemoveAll(r => wanted.Contains(r.Id)) > 0)
                     Save(list);
             }
@@ -119,15 +109,17 @@ namespace EverDefault.Persistence
         {
             lock (_sync)
             {
-                var list = rules == null ? new List<RuleBase>() : rules.ToList();
-                Save(list);
+                Save(RuleClone.CloneAll(rules));
             }
         }
 
         private List<RuleBase> Load()
         {
             if (_cache == null)
+            {
                 _cache = JsonFile.Read<List<RuleBase>>(_path) ?? new List<RuleBase>();
+                _cache.RemoveAll(r => r == null);
+            }
             return _cache;
         }
 
@@ -135,6 +127,7 @@ namespace EverDefault.Persistence
         {
             JsonFile.Write(_path, list);
             _cache = list;
+            _ordered = null;
         }
     }
 }

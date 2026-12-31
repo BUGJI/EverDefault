@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using EverDefault.Core.Model;
 using EverDefault.Core.Storage;
@@ -11,8 +12,8 @@ namespace EverDefault.Persistence
 {
     /// <summary>
     /// Append-only change log. Entries are stored one JSON object per line, so appending is
-    /// O(1) and never rewrites the whole file. Reads come from an in-memory cache that is
-    /// loaded once; trimming rewrites the file only occasionally.
+    /// normally O(1). Reads come from an in-memory cache loaded once; compaction
+    /// replaces the file only occasionally.
     /// </summary>
     public sealed class JsonChangeLogStore : IChangeLogStore
     {
@@ -24,6 +25,7 @@ namespace EverDefault.Persistence
             TypeNameHandling = TypeNameHandling.None,
             NullValueHandling = NullValueHandling.Ignore,
             DateParseHandling = DateParseHandling.DateTime,
+            DateTimeZoneHandling = DateTimeZoneHandling.Utc,
             Formatting = Formatting.None
         };
 
@@ -31,7 +33,7 @@ namespace EverDefault.Persistence
         private readonly string _path;
         private List<ChangeLogEntry> _cache;
         private long _lastId;
-        private FileStream _stream;
+        private bool _needsSeparator;
         private StreamWriter _writer;
 
         public JsonChangeLogStore(string path)
@@ -73,39 +75,37 @@ namespace EverDefault.Persistence
         {
             if (entry == null) throw new ArgumentNullException(nameof(entry));
 
+            var stored = Copy(entry);
             lock (_sync)
             {
                 var list = Load();
-                var id = _lastId + 1;
-                entry.Id = id;
-                if (entry.Utc == default(DateTime))
-                    entry.Utc = DateTime.UtcNow;
+                stored.Id = checked(_lastId + 1);
+                if (stored.Utc == default(DateTime))
+                    stored.Utc = DateTime.UtcNow;
+                else if (stored.Utc.Kind == DateTimeKind.Local)
+                    stored.Utc = stored.Utc.ToUniversalTime();
 
-                // Add to memory first so a failed disk write cannot leave the cache behind
-                // the file; roll it back if the append fails.
-                list.Add(entry);
-                try
+                // Compact with the new entry in a single replacement. A failed rewrite
+                // cannot report an append failure after its record was already durable.
+                if (list.Count >= HardMaxEntries + CompactionBatch)
                 {
-                    AppendLine(entry);
+                    var next = list.GetRange(list.Count - HardMaxEntries + 1, HardMaxEntries - 1);
+                    next.Add(stored);
+                    Rewrite(next);
                 }
-                catch
+                else
                 {
-                    list.RemoveAt(list.Count - 1);
-                    throw;
+                    AppendLine(stored);
+                    list.Add(stored);
                 }
-
-                _lastId = id;
-
-                if (list.Count > HardMaxEntries + CompactionBatch)
-                {
-                    list.RemoveRange(0, list.Count - HardMaxEntries);
-                    Rewrite(list);
-                }
+                _lastId = stored.Id;
+                entry.Id = stored.Id;
+                entry.Utc = stored.Utc;
             }
 
             var handler = Appended;
             if (handler != null)
-                handler(entry);
+                handler(Copy(stored));
         }
 
         public IReadOnlyList<ChangeLogEntry> Query(int max = 500, Guid? ruleId = null)
@@ -123,7 +123,7 @@ namespace EverDefault.Persistence
                     if (ruleId.HasValue && entry.RuleId != ruleId.Value)
                         continue;
 
-                    result.Add(entry);
+                    result.Add(Copy(entry));
                 }
 
                 return result;
@@ -143,7 +143,10 @@ namespace EverDefault.Persistence
                 if (count <= 0)
                     return new List<ChangeLogEntry>();
 
-                return list.GetRange(start, count);
+                var result = new List<ChangeLogEntry>(count);
+                for (var i = 0; i < count; i++)
+                    result.Add(Copy(list[start + i]));
+                return result;
             }
         }
 
@@ -158,8 +161,7 @@ namespace EverDefault.Persistence
                 if (list.Count <= keep)
                     return;
 
-                list.RemoveRange(0, list.Count - keep);
-                Rewrite(list);
+                Rewrite(list.GetRange(list.Count - keep, keep));
             }
         }
 
@@ -168,18 +170,17 @@ namespace EverDefault.Persistence
             lock (_sync)
             {
                 var list = Load();
-                var removed = list.RemoveAll(e => e.Utc < cutoffUtc);
+                int retain = 0;
+                for (int i = list.Count - 1; i >= 0 && (maxKeep <= 0 || retain < maxKeep); i--)
+                    if (list[i].Utc >= cutoffUtc) retain++;
 
-                if (maxKeep > 0 && list.Count > maxKeep)
-                {
-                    removed += list.Count - maxKeep;
-                    list.RemoveRange(0, list.Count - maxKeep);
-                }
-
-                if (removed > 0)
-                    Rewrite(list);
-
-                return removed;
+                if (retain == list.Count) return 0;
+                var next = new List<ChangeLogEntry>(retain);
+                for (int i = list.Count - 1; i >= 0 && next.Count < retain; i--)
+                    if (list[i].Utc >= cutoffUtc) next.Add(list[i]);
+                next.Reverse();
+                Rewrite(next);
+                return list.Count - retain;
             }
         }
 
@@ -188,26 +189,11 @@ namespace EverDefault.Persistence
             lock (_sync)
             {
                 CloseWriter();
+                try { File.Delete(_path); }
+                catch (DirectoryNotFoundException) { }
                 _cache = new List<ChangeLogEntry>();
                 _lastId = 0;
-
-                try
-                {
-                    if (File.Exists(_path))
-                        File.Delete(_path);
-                }
-                catch (Exception)
-                {
-                    // The in-memory log is authoritative; truncate if the file cannot be removed.
-                    try
-                    {
-                        JsonFile.WriteAtomic(_path, string.Empty);
-                    }
-                    catch (Exception)
-                    {
-                        // Best effort; a stale file is superseded by the in-memory log.
-                    }
-                }
+                _needsSeparator = false;
             }
         }
 
@@ -219,86 +205,95 @@ namespace EverDefault.Persistence
             }
         }
 
+        private static ChangeLogEntry Copy(ChangeLogEntry entry)
+        {
+            return new ChangeLogEntry
+            {
+                Id = entry.Id, Utc = entry.Utc, RuleId = entry.RuleId, Module = entry.Module,
+                KeyPath = entry.KeyPath, ValueName = entry.ValueName, OldData = entry.OldData,
+                NewData = entry.NewData, Action = entry.Action, Result = entry.Result,
+                Origin = entry.Origin, Message = entry.Message
+            };
+        }
+
         private List<ChangeLogEntry> Load()
         {
             if (_cache != null)
                 return _cache;
 
             var list = new List<ChangeLogEntry>();
-            var legacy = false;
-
-            if (File.Exists(_path))
+            bool legacy = false;
+            bool transcode = false;
+            try
             {
-                try
+                using (var stream = new FileStream(_path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var reader = new StreamReader(stream, Encoding.UTF8, true))
                 {
-                    var content = File.ReadAllText(_path);
-                    var trimmed = content.TrimStart();
-                    if (trimmed.StartsWith("[", StringComparison.Ordinal))
+                    // Appending UTF-8 to an older UTF-16 log would break all future reads.
+                    while (reader.Peek() >= 0 && char.IsWhiteSpace((char)reader.Peek()))
+                        reader.Read();
+                    legacy = reader.Peek() == '[';
+                    transcode = reader.CurrentEncoding.CodePage != Encoding.UTF8.CodePage;
+                    if (!legacy)
                     {
-                        legacy = true;
-                        var array = JsonConvert.DeserializeObject<List<ChangeLogEntry>>(
-                            content, Serializer.Settings);
-                        if (array != null)
-                            list = array;
+                        string line;
+                        while ((line = reader.ReadLine()) != null)
+                        {
+                            if (string.IsNullOrWhiteSpace(line)) continue;
+                            try
+                            {
+                                var row = JsonConvert.DeserializeObject<ChangeLogEntry>(line, LineSettings);
+                                if (row != null) list.Add(row);
+                            }
+                            catch (JsonException)
+                            {
+                                // A damaged line does not invalidate the surrounding records.
+                            }
+                        }
+                        if (!transcode && stream.Length != 0)
+                        {
+                            stream.Seek(-1, SeekOrigin.End);
+                            _needsSeparator = stream.ReadByte() != '\n';
+                        }
                     }
-                    else
-                    {
-                        ReadLines(content, list);
-                    }
-                }
-                catch (Exception)
-                {
-                    // A corrupt file must not stop monitoring; start from an empty log.
-                    list = new List<ChangeLogEntry>();
                 }
             }
+            catch (FileNotFoundException) { }
+            catch (DirectoryNotFoundException) { }
 
-            Normalize(list);
-            _cache = list;
-            _lastId = list.Count == 0 ? 0 : list[list.Count - 1].Id;
-
-            if (legacy && list.Count > 0)
-                Rewrite(list);
-
-            return _cache;
-        }
-
-        private static void ReadLines(string content, List<ChangeLogEntry> output)
-        {
-            var lines = content.Split('\n');
-            foreach (var raw in lines)
+            if (legacy)
             {
-                var line = raw.TrimEnd('\r').Trim();
-                if (line.Length == 0)
-                    continue;
-
-                try
-                {
-                    var entry = JsonConvert.DeserializeObject<ChangeLogEntry>(line, LineSettings);
-                    if (entry != null)
-                        output.Add(entry);
-                }
-                catch (Exception)
-                {
-                    // Skip a malformed or partially written line.
-                }
+                list = JsonFile.Read<List<ChangeLogEntry>>(_path) ?? list;
+                list.RemoveAll(item => item == null);
             }
-        }
 
-        private static void Normalize(List<ChangeLogEntry> list)
-        {
-            list.Sort((a, b) => a.Id.CompareTo(b.Id));
+            // Most logs already have increasing IDs. Only sort out-of-order
+            // input, preserving file order for duplicate and missing IDs.
+            for (int i = 1; i < list.Count; i++)
+                if (list[i].Id < list[i - 1].Id)
+                {
+                    list = list.OrderBy(entry => entry.Id).ToList();
+                    break;
+                }
 
             long previous = 0;
+            bool reindex = list.Count > 0 && list[list.Count - 1].Id >= long.MaxValue - list.Count - HardMaxEntries;
             foreach (var entry in list)
             {
-                if (entry.Id <= previous)
-                    entry.Id = previous + 1;
-
+                if (reindex || entry.Id <= previous) entry.Id = previous + 1;
                 previous = entry.Id;
-                if (entry.Utc == default(DateTime))
-                    entry.Utc = DateTime.UtcNow;
+                if (entry.Utc == default(DateTime)) entry.Utc = DateTime.UtcNow;
             }
+
+            // Even [] must be migrated before appending the first JSON line.
+            if (legacy || transcode || reindex)
+                Rewrite(list);
+            else
+            {
+                _cache = list;
+                _lastId = previous;
+            }
+            return _cache;
         }
 
         private static int LowerBound(List<ChangeLogEntry> list, long afterId)
@@ -319,60 +314,53 @@ namespace EverDefault.Persistence
 
         private void AppendLine(ChangeLogEntry entry)
         {
-            EnsureWriter();
             var json = JsonConvert.SerializeObject(entry, Formatting.None, LineSettings);
-            _writer.WriteLine(json);
-        }
-
-        private void EnsureWriter()
-        {
-            if (_writer != null)
-                return;
-
-            var directory = Path.GetDirectoryName(_path);
-            if (!string.IsNullOrEmpty(directory))
-                Directory.CreateDirectory(directory);
-
-            _stream = new FileStream(_path, FileMode.Append, FileAccess.Write, FileShare.Read);
-            _writer = new StreamWriter(_stream, new UTF8Encoding(false))
+            if (_writer == null)
             {
-                AutoFlush = true
-            };
+                var directory = Path.GetDirectoryName(_path);
+                if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+                _writer = new StreamWriter(_path, true, new UTF8Encoding(false));
+            }
+
+            try
+            {
+                if (_needsSeparator) _writer.WriteLine();
+                _writer.WriteLine(json);
+                _writer.Flush();
+                _needsSeparator = false;
+            }
+            catch (IOException)
+            {
+                // A partial line must not swallow the next successful append.
+                _needsSeparator = true;
+                try { CloseWriter(); }
+                catch (IOException) { }
+                throw;
+            }
         }
 
         private void CloseWriter()
         {
-            if (_writer != null)
-            {
-                try
-                {
-                    _writer.Flush();
-                }
-                catch (Exception)
-                {
-                    // Best-effort flush; the file is re-read on next startup.
-                }
-
-                _writer.Dispose();
-                _writer = null;
-            }
-
-            if (_stream != null)
-            {
-                _stream.Dispose();
-                _stream = null;
-            }
+            var writer = _writer;
+            _writer = null;
+            if (writer != null) writer.Dispose();
         }
 
         private void Rewrite(List<ChangeLogEntry> list)
         {
             CloseWriter();
-
-            var lines = new List<string>(list.Count);
-            foreach (var entry in list)
-                lines.Add(JsonConvert.SerializeObject(entry, Formatting.None, LineSettings));
-
-            JsonFile.WriteLinesAtomic(_path, lines);
+            JsonFile.WriteAtomic(_path, writer =>
+            {
+                var serializer = JsonSerializer.Create(LineSettings);
+                foreach (var row in list)
+                {
+                    serializer.Serialize(writer, row);
+                    writer.WriteLine();
+                }
+            });
+            _needsSeparator = false;
+            _cache = list;
+            _lastId = list.Count == 0 ? 0 : list[list.Count - 1].Id;
         }
     }
 }

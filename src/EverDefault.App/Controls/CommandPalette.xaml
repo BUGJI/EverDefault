@@ -87,7 +87,7 @@
                          ItemContainerStyle="{StaticResource PaletteItem}"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                          ScrollViewer.VerticalScrollBarVisibility="Auto"
-                         VirtualizingStackPanel.IsVirtualizing="False"
+                         VirtualizingStackPanel.IsVirtualizing="True" VirtualizingStackPanel.VirtualizationMode="Recycling"
                          Focusable="False">
                     <ListBox.ItemTemplate>
                         <DataTemplate>
@@ -129,10 +129,10 @@
                 <Border Grid.Row="3" BorderBrush="{DynamicResource BorderSoftBrush}"
                         BorderThickness="0,1,0,0" Padding="16,8">
                     <DockPanel>
-                        <TextBlock DockPanel.Dock="Right" Text="↑↓ 选择 · Enter 执行"
+                        <TextBlock DockPanel.Dock="Right" Text="↑↓ 选择 · PgUp/PgDn 翻页 · Enter 执行"
                                    FontSize="{StaticResource FontSizeCaption}"
                                    Foreground="{DynamicResource TextMutedBrush}" />
-                        <TextBlock Text="命令面板" FontSize="{StaticResource FontSizeCaption}"
+                        <TextBlock x:Name="ResultCount" AutomationProperties.LiveSetting="Polite" FontSize="{StaticResource FontSizeCaption}"
                                    Foreground="{DynamicResource TextMutedBrush}" />
                     </DockPanel>
                 </Border>

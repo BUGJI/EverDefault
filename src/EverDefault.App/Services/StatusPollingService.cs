@@ -1,203 +1,161 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using EverDefault.Core.Engine;
 using EverDefault.Core.Model;
 using EverDefault.Ipc;
+using Newtonsoft.Json;
 
 namespace EverDefault.App.Services
 {
-    /// <summary>
-    /// Polls the engine and maintains the incremental rule/log caches. Runs on a worker
-    /// thread; the returned snapshot is applied on the UI thread by the caller.
-    /// </summary>
+    /// <summary>Only the polling worker mutates the cache. Published lists are never edited.</summary>
     public sealed class StatusPollingService
     {
         private const int LogPageSize = 500;
+        private readonly Func<string, object, IpcResponse> _send;
+        private List<RuleRow> _rules;
+        private List<string> _conflicts;
+        private List<Guid> _conflictingIds;
+        private Dictionary<Guid, RuleBase> _ruleMap;
+        private List<ChangeLogEntry> _entries;
+        private List<ActivityItem> _logs;
+        private int _revision;
+        private long _lastId;
+        private int _logGeneration;
+        private DateTime _startedUtc;
+        private bool _loaded;
 
-        private readonly PipeClient _client;
+        public StatusPollingService(PipeClient client) : this(client.Send) { }
 
-        private List<RuleRow> _cachedRules;
-        private List<string> _cachedConflicts;
-        private List<Guid> _cachedConflictingIds;
-        private List<ChangeLogEntry> _cachedLogEntries;
-        private List<ActivityItem> _cachedLogs;
-        private readonly Dictionary<long, ActivityItem> _activityCache =
-            new Dictionary<long, ActivityItem>();
-        private int _cachedRulesRevision = -1;
-        private long _cachedLogLastId = -1;
-        private DateTime _cachedStartedUtc = DateTime.MinValue;
-        private bool _snapshotLoaded;
-
-        public StatusPollingService(PipeClient client)
+        internal StatusPollingService(Func<string, object, IpcResponse> send)
         {
-            _client = client;
+            _send = send;
         }
 
         public RefreshSnapshot Fetch()
         {
-            var snapshot = new RefreshSnapshot();
+            var response = _send(IpcProtocol.CommandGetStatus, null);
+            var status = Read(response, PipeJson.Deserialize<ServiceStatus>);
+            if (status == null || !status.Running)
+                return new RefreshSnapshot { StatusError = response?.Error ?? "未收到有效的后台状态" };
 
-            var statusResponse = _client.Send(IpcProtocol.CommandGetStatus);
-            snapshot.ServiceRunning = statusResponse.Success;
-            snapshot.StatusError = statusResponse.Error;
-            if (!statusResponse.Success)
-                return snapshot;
-
-            var status = PipeJson.Deserialize<ServiceStatus>(statusResponse.Payload);
-            snapshot.Status = status;
-            if (status == null)
-                return snapshot;
-
-            var serviceRestarted = !_snapshotLoaded || status.StartedUtc != _cachedStartedUtc;
-
-            // Older engines do not report revisions; fall back to fetching every poll.
+            var restart = !_loaded || status.StartedUtc != _startedUtc;
             var revisioned = status.RulesRevision != 0 || status.LogLastId != 0;
+            var changed = restart || !revisioned || _revision != status.RulesRevision;
 
-            if (!revisioned || serviceRestarted || status.RulesRevision != _cachedRulesRevision)
+            // Do not advance either cursor until the corresponding response is usable.
+            // A failed first poll of a new service must not pin the old revision.
+            if (changed)
             {
-                var rulesResponse = _client.Send(IpcProtocol.CommandGetRules);
-                if (rulesResponse.Success)
+                var result = Read(_send(IpcProtocol.CommandGetRules, null), RuleCodec.DeserializeObject<RuleListResult>);
+                if (result?.Rules == null || result.Rules.Any(rule => rule == null))
+                    return new RefreshSnapshot { RulesUnavailable = true, StatusError = "暂时无法同步后台规则，正在重试。" };
+
+                _ruleMap = new Dictionary<Guid, RuleBase>(result.Rules.Count);
+                _rules = new List<RuleRow>(result.Rules.Count);
+                foreach (var rule in result.Rules)
                 {
-                    var result = RuleCodec.DeserializeObject<RuleListResult>(rulesResponse.Payload);
-                    if (result != null)
-                    {
-                        _cachedRules = result.Rules.Select(r => new RuleRow(r)).ToList();
-                        _cachedConflicts = result.Conflicts ?? new List<string>();
-                        _cachedConflictingIds = result.ConflictingRuleIds ?? new List<Guid>();
-                        _cachedRulesRevision = status.RulesRevision;
-                        _activityCache.Clear();
-                        snapshot.RulesChanged = true;
-                    }
+                    _rules.Add(new RuleRow(rule));
+                    if (!_ruleMap.ContainsKey(rule.Id)) _ruleMap.Add(rule.Id, rule);
                 }
+                _conflicts = result.Conflicts ?? new List<string>();
+                _conflictingIds = result.ConflictingRuleIds ?? new List<Guid>();
+                _revision = status.RulesRevision;
             }
 
-            snapshot.Rules = _cachedRules;
-            snapshot.Conflicts = _cachedConflicts;
-            snapshot.ConflictingRuleIds = _cachedConflictingIds;
-
-            var logReset = !revisioned || serviceRestarted || status.LogLastId < _cachedLogLastId;
-            if (logReset)
+            var cleared = !restart && (_logGeneration != status.LogGeneration || status.LogLastId < _lastId);
+            if (restart || cleared)
             {
-                FetchFullLog(snapshot);
+                _entries = null;
+                _logs = null;
+                _lastId = 0;
+                _logGeneration = status.LogGeneration;
             }
-            else if (status.LogLastId > _cachedLogLastId)
+
+            var full = _entries == null || !revisioned || status.LogLastId < _lastId ||
+                       status.LogLastId - _lastId >= LogPageSize;
+            var refresh = full || status.LogLastId > _lastId;
+            var success = !refresh || LoadLog(full, changed);
+            if (changed && _entries != null && (!refresh || !success))
+                _logs = _entries.ConvertAll(entry => ActivityFactory.BuildItem(entry, _ruleMap));
+
+            _loaded = true;
+            _startedUtc = status.StartedUtc;
+            return new RefreshSnapshot
             {
-                if (!FetchIncrementalLog())
-                    FetchFullLog(snapshot);
-                else
-                    snapshot.LogsChanged = true;
-            }
-
-            // Rule names/targets appear in log text; rebuild when the rules changed. A full
-            // log reset already rebuilt everything with the new rules.
-            if (snapshot.RulesChanged && !logReset && _cachedLogEntries != null)
-            {
-                _activityCache.Clear();
-                var ruleMap = CurrentRuleMap();
-                foreach (var entry in _cachedLogEntries)
-                {
-                    var item = ActivityFactory.BuildItem(entry, ruleMap);
-                    if (item != null)
-                        _activityCache[entry.Id] = item;
-                }
-
-                snapshot.LogsChanged = true;
-            }
-
-            if (snapshot.LogsChanged || _cachedLogs == null)
-            {
-                _cachedLogs = new List<ActivityItem>(_cachedLogEntries == null ? 0 : _cachedLogEntries.Count);
-                if (_cachedLogEntries != null)
-                {
-                    foreach (var entry in _cachedLogEntries)
-                    {
-                        ActivityItem item;
-                        if (_activityCache.TryGetValue(entry.Id, out item))
-                            _cachedLogs.Add(item);
-                    }
-                }
-            }
-
-            snapshot.Logs = _cachedLogs;
-
-            _cachedStartedUtc = status.StartedUtc;
-            _snapshotLoaded = true;
-            return snapshot;
+                ServiceRunning = true, Status = status, NewSession = restart,
+                Rules = _rules, RulesChanged = changed, Conflicts = _conflicts,
+                ConflictingRuleIds = _conflictingIds, Logs = _logs,
+                LogsChanged = restart || cleared || changed || refresh && success,
+                LogReset = cleared,
+                LogUnavailable = !success
+            };
         }
 
-        private void FetchFullLog(RefreshSnapshot snapshot)
+        private static T Read<T>(IpcResponse response, Func<string, T> parse) where T : class
         {
-            var response = _client.Send(IpcProtocol.CommandGetLog, new LogQuery { Max = LogPageSize });
-            if (!response.Success)
-                return;
-
-            var page = PipeJson.Deserialize<LogPage>(response.Payload);
-            var entries = page == null ? new List<ChangeLogEntry>() : page.Entries;
-            _cachedLogEntries = new List<ChangeLogEntry>(entries);
-            _cachedLogLastId = entries.Count > 0
-                ? entries[0].Id
-                : (page == null ? 0 : page.LastId);
-
-            _activityCache.Clear();
-            var ruleMap = CurrentRuleMap();
-            foreach (var entry in _cachedLogEntries)
-            {
-                var item = ActivityFactory.BuildItem(entry, ruleMap);
-                if (item != null)
-                    _activityCache[entry.Id] = item;
-            }
-
-            snapshot.LogsChanged = true;
+            if (response == null || !response.Success || string.IsNullOrWhiteSpace(response.Payload))
+                return null;
+            try { return parse(response.Payload); }
+            catch (JsonException) { return null; }
         }
 
-        private bool FetchIncrementalLog()
+        private LogPage Page(long? after)
         {
-            var response = _client.Send(IpcProtocol.CommandGetLog, new LogQuery
+            var response = _send(IpcProtocol.CommandGetLog, new LogQuery { Max = LogPageSize, AfterId = after });
+            return Read(response, PipeJson.Deserialize<LogPage>);
+        }
+
+        private bool LoadLog(bool full, bool rebuild)
+        {
+            var page = Page(full ? (long?)null : _lastId);
+            if (!full && !Contiguous(page))
             {
-                AfterId = _cachedLogLastId,
-                Max = LogPageSize
-            });
-            if (!response.Success)
-                return false;
-
-            var page = PipeJson.Deserialize<LogPage>(response.Payload);
-            var entries = page == null ? new List<ChangeLogEntry>() : page.Entries;
-            if (entries.Count == 0)
-                return true;
-
-            if (_cachedLogEntries == null || entries[0].Id > _cachedLogLastId + 1)
-                return false;
-
-            var ruleMap = CurrentRuleMap();
-            for (var i = 0; i < entries.Count; i++)
-            {
-                var entry = entries[i];
-                _cachedLogEntries.Insert(0, entry);
-                var item = ActivityFactory.BuildItem(entry, ruleMap);
-                if (item != null)
-                    _activityCache[entry.Id] = item;
+                // A trim, burst or restart can race the status read. Ask for the
+                // newest window instead of appending a partial or reordered delta.
+                full = true;
+                page = Page(null);
             }
+            if (page?.Entries == null || page.Entries.Count > LogPageSize ||
+                page.Entries.Any(e => e == null)) return false;
 
-            while (_cachedLogEntries.Count > LogPageSize)
+            var entries = page.Entries;
+            if (full)
             {
-                var removed = _cachedLogEntries[_cachedLogEntries.Count - 1];
-                _cachedLogEntries.RemoveAt(_cachedLogEntries.Count - 1);
-                _activityCache.Remove(removed.Id);
+                for (int i = 1; i < entries.Count; i++)
+                    if (entries[i].Id >= entries[i - 1].Id) return false;
             }
+            else entries.Reverse(); // wire deltas are oldest first
 
-            _cachedLogLastId = entries[entries.Count - 1].Id;
+            int keep = full ? 0 : Math.Min(LogPageSize - entries.Count, _entries.Count);
+            var next = new List<ChangeLogEntry>(entries.Count + keep);
+            var items = new List<ActivityItem>(entries.Count + keep);
+            foreach (var entry in entries)
+            {
+                next.Add(entry);
+                items.Add(ActivityFactory.BuildItem(entry, _ruleMap));
+            }
+            for (int i = 0; i < keep; i++)
+            {
+                next.Add(_entries[i]);
+                items.Add(rebuild ? ActivityFactory.BuildItem(_entries[i], _ruleMap) : _logs[i]);
+            }
+            _entries = next;
+            _logs = items;
+            _lastId = next.Count > 0 ? next[0].Id : 0;
             return true;
         }
 
-        private Dictionary<Guid, RuleBase> CurrentRuleMap()
+        private bool Contiguous(LogPage page)
         {
-            if (_cachedRules == null)
-                return new Dictionary<Guid, RuleBase>();
-
-            return _cachedRules
-                .GroupBy(r => r.Rule.Id)
-                .ToDictionary(g => g.Key, g => g.First().Rule);
+            if (page?.Entries == null || page.Entries.Count == 0 || page.Entries.Count > LogPageSize)
+                return false;
+            long previous = _lastId;
+            foreach (var entry in page.Entries)
+            {
+                if (entry == null || previous == long.MaxValue || entry.Id != previous + 1) return false;
+                previous = entry.Id;
+            }
+            return page.LastId == 0 || page.LastId == previous;
         }
     }
 }

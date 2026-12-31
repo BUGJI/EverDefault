@@ -19,6 +19,7 @@
                         <CheckBox x:Name="StartupBox" Content="随系统启动（开机自启）" Margin="0,5" />
                         <CheckBox x:Name="HideToTrayBox" Content="开机后隐藏到托盘" Margin="26,5,0,5" />
                         <CheckBox x:Name="NotificationsBox" Content="拦截时用气泡通知我" Margin="0,5" />
+                        <CheckBox x:Name="NotifyFailureBox" Content="拦截失败时也通知我" Margin="26,5,0,5" />
 
                         <DockPanel Margin="0,8,0,0">
                             <TextBlock Text="主题" Style="{StaticResource FieldLabel}" />
@@ -141,9 +142,13 @@
                 <TextBlock x:Name="StatusText" Grid.Column="0" Style="{StaticResource HintText}"
                            VerticalAlignment="Center" Margin="0,0,12,0"
                            AutomationProperties.LiveSetting="Polite" />
-                <Button Grid.Column="1" Content="重新载入" Style="{StaticResource SubtleButton}" MinWidth="92"
+                <StackPanel Grid.Column="1" Orientation="Horizontal">
+                    <Button x:Name="RetryButton" Content="立即保存" IsEnabled="False" Margin="0,0,8,0"
+                            ToolTip="立即保存当前更改或重试失败的保存 (Ctrl+S)" Click="OnSaveNow" />
+                    <Button x:Name="ReloadButton" IsEnabled="False" Content="重新载入" Style="{StaticResource SubtleButton}" MinWidth="92"
                         VerticalAlignment="Center" Click="OnReload"
                         ToolTip="放弃尚未保存的修改，重新读取后台保存的设置" />
+                </StackPanel>
             </Grid>
         </Border>
     </Grid>

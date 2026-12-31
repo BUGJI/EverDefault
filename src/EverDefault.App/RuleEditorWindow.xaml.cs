@@ -16,6 +16,7 @@ namespace EverDefault.App
         private readonly RuleBase _existing;
         private RuleBase _draft;
         private bool _syncing;
+        private bool _hasAdvancedEdits;
 
         public RuleEditorWindow(IAppHost host, RuleModule module, RuleBase existing = null)
         {
@@ -70,7 +71,8 @@ namespace EverDefault.App
 
         private void OnTabChanged(object sender, SelectionChangedEventArgs e)
         {
-            if (_syncing || !IsLoaded)
+            // SelectionChanged bubbles from lists and combo boxes inside the form.
+            if (_syncing || !IsLoaded || !ReferenceEquals(e.OriginalSource, Tabs))
                 return;
 
             _syncing = true;
@@ -79,10 +81,11 @@ namespace EverDefault.App
                 if (Tabs.SelectedIndex == 1)
                 {
                     string error;
-                    var rules = Basic.BuildRules(out error);
+                    var rules = BuildBasicDraft(out error);
                     if (rules != null && rules.Count > 1)
                     {
-                        ErrorText.Text = "当前选择了多个目标，保存时会分别创建保护。高级配置一次只能编辑一个目标。";
+                        ErrorText.Text = RuleDraft.BasicSaveError(_existing != null, _hasAdvancedEdits, rules.Count)
+                            ?? "当前选择了多个目标，保存时会分别创建保护。高级配置一次只能编辑一个目标。";
                         AdvancedTab.IsEnabled = false;
                         Tabs.SelectedIndex = 0;
                         return;
@@ -99,8 +102,17 @@ namespace EverDefault.App
                 {
                     string error;
                     var rule = Advanced.BuildRule(out error);
+                    if (rule == null && Advanced.IsDirty)
+                    {
+                        Tabs.SelectedIndex = 1;
+                        ErrorText.Text = error ?? "请先修正当前草稿。";
+                        return;
+                    }
                     if (rule != null)
                     {
+                        // Loading either tab marks the editor clean. Remember earlier edits
+                        // until this dialog closes, including after repeated tab switches.
+                        _hasAdvancedEdits |= Advanced.IsDirty;
                         ErrorText.Text = string.Empty;
                         _draft = rule;
                         Basic.LoadRule(rule);
@@ -113,6 +125,14 @@ namespace EverDefault.App
             }
         }
 
+        private List<RuleBase> BuildBasicDraft(out string error)
+        {
+            var rules = Basic.BuildRules(out error);
+            if (rules != null && rules.Count == 1)
+                RuleDraft.KeepAdvancedOptions(_draft, rules[0]);
+            return rules;
+        }
+
         private void OnSave(object sender, RoutedEventArgs e)
         {
             string error;
@@ -120,7 +140,7 @@ namespace EverDefault.App
 
             if (Tabs.SelectedIndex == 0)
             {
-                rules = Basic.BuildRules(out error);
+                rules = BuildBasicDraft(out error);
             }
             else
             {
@@ -131,6 +151,13 @@ namespace EverDefault.App
             if (rules == null || rules.Count == 0)
             {
                 ErrorText.Text = error ?? "请先完成配置。";
+                return;
+            }
+
+            error = RuleDraft.BasicSaveError(_existing != null, _hasAdvancedEdits, rules.Count);
+            if (error != null)
+            {
+                ErrorText.Text = error;
                 return;
             }
 
@@ -149,6 +176,7 @@ namespace EverDefault.App
                     rule.Priority = _existing.Priority;
                     rule.MinOs = _existing.MinOs;
                     rule.MaxOs = _existing.MaxOs;
+                    rule.PausedUntilUtc = _existing.PausedUntilUtc;
                 }
             }
 

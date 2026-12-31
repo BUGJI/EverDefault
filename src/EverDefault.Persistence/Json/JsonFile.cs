@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using Newtonsoft.Json;
@@ -7,48 +6,75 @@ using Newtonsoft.Json;
 namespace EverDefault.Persistence.Json
 {
     /// <summary>
-    /// JSON file read/write with an atomic, durable write and a single corruption policy:
-    /// unreadable JSON is quarantined (renamed) instead of crashing the service or being
-    /// silently discarded.
+    /// Atomic JSON writes. Only absent files count as missing. Never cache defaults after
+    /// a transient read failure, as a later save could replace a perfectly valid file.
     /// </summary>
     internal static class JsonFile
     {
         public static T Read<T>(string path) where T : class
         {
-            if (!File.Exists(path))
-                return null;
-
             try
             {
-                var json = File.ReadAllText(path);
-                if (string.IsNullOrWhiteSpace(json))
-                    return null;
+                return ReadStrict<T>(path);
+            }
+            catch (InvalidDataException)
+            {
+                // Rules/settings may fall back only after the original is safely set aside.
+                // If the move fails, let the caller retry instead of overwriting that file.
+                var target = path + ".corrupt-" + DateTime.UtcNow.ToString("yyyyMMddHHmmss")
+                             + "-" + Guid.NewGuid().ToString("N");
+                File.Move(path, target);
+                return null;
+            }
+        }
 
-                return JsonConvert.DeserializeObject<T>(json, Serializer.Settings);
-            }
-            catch (JsonException)
+        /// <summary>
+        /// For data such as baselines, where an empty fallback changes the meaning of a
+        /// rule. Missing files return null. Invalid content and I/O errors leave the file
+        /// untouched and propagate to the caller.
+        /// </summary>
+        public static T ReadStrict<T>(string path) where T : class
+        {
+            try
             {
-                Quarantine(path);
+                // Let the strict decoder consume its own UTF-8 preamble. Otherwise
+                // StreamReader's BOM detection switches to a replacement decoder.
+                using (var stream = new StreamReader(path, new UTF8Encoding(true, true), true))
+                using (var reader = new JsonTextReader(stream))
+                {
+                    var serializer = JsonSerializer.Create(Serializer.Settings);
+                    serializer.CheckAdditionalContent = true;
+                    var value = serializer.Deserialize<T>(reader);
+                    if (value == null)
+                        throw new InvalidDataException("Empty or null JSON in " + Path.GetFileName(path));
+                    return value;
+                }
+            }
+            catch (FileNotFoundException)
+            {
                 return null;
             }
-            catch (IOException)
+            catch (DirectoryNotFoundException)
             {
                 return null;
             }
-            catch (UnauthorizedAccessException)
+            catch (DecoderFallbackException ex)
             {
-                return null;
+                throw new InvalidDataException("Invalid text encoding in " + Path.GetFileName(path), ex);
+            }
+            catch (JsonException ex)
+            {
+                throw new InvalidDataException("Invalid JSON in " + Path.GetFileName(path), ex);
             }
         }
 
         public static void Write<T>(string path, T value)
         {
-            var json = JsonConvert.SerializeObject(value, Formatting.Indented, Serializer.Settings);
-            WriteAtomic(path, json);
+            WriteAtomic(path, writer => JsonSerializer.Create(Serializer.Settings).Serialize(writer, value));
         }
 
         /// <summary>Writes to a uniquely named temp file, flushes to disk, then replaces the target.</summary>
-        internal static void WriteAtomic(string path, string content)
+        internal static void WriteAtomic(string path, Action<TextWriter> write)
         {
             var directory = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(directory))
@@ -60,7 +86,7 @@ namespace EverDefault.Persistence.Json
                 using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))
                 {
-                    writer.Write(content);
+                    write(writer);
                     writer.Flush();
                     stream.Flush(true);
                 }
@@ -95,32 +121,5 @@ namespace EverDefault.Persistence.Json
             }
         }
 
-        internal static void WriteLinesAtomic(string path, IEnumerable<string> lines)
-        {
-            var builder = new StringBuilder();
-            if (lines != null)
-            {
-                foreach (var line in lines)
-                    builder.AppendLine(line);
-            }
-
-            WriteAtomic(path, builder.ToString());
-        }
-
-        private static void Quarantine(string path)
-        {
-            try
-            {
-                if (!File.Exists(path))
-                    return;
-
-                var target = path + ".corrupt-" + DateTime.UtcNow.ToString("yyyyMMddHHmmss");
-                File.Move(path, target);
-            }
-            catch
-            {
-                // If the file cannot be moved, leave it; the store starts from defaults.
-            }
-        }
     }
 }

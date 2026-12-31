@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using EverDefault.Core.Model;
 using EverDefault.Core.Storage;
@@ -13,7 +14,8 @@ namespace EverDefault.Persistence
         private readonly string _path;
         private List<BaselineRecord> _cache;
         private int _batchDepth;
-        private bool _dirty;
+        private List<BaselineRecord> _pending;
+        private ILookup<Guid, BaselineRecord> _index;
 
         public JsonBaselineStore(string path)
         {
@@ -29,23 +31,35 @@ namespace EverDefault.Persistence
         {
             lock (_sync)
             {
-                return Load().Where(b => b.RuleId == ruleId).ToList();
+                if (_index == null)
+                    _index = Load().ToLookup(b => b.RuleId);
+                return _index[ruleId].Select(b => Copy(b, ruleId)).ToList();
             }
         }
 
         public void ReplaceForRule(Guid ruleId, IEnumerable<BaselineRecord> records)
         {
+            if (records == null) throw new ArgumentNullException(nameof(records));
+            // A throwing iterator must never erase existing rows or stage a partial batch.
+            var incoming = records.Select(b => Copy(b, ruleId)).ToList();
             lock (_sync)
             {
-                var list = Load();
+                var list = _pending ?? new List<BaselineRecord>(Load());
                 list.RemoveAll(b => b.RuleId == ruleId);
-                foreach (var record in records)
-                {
-                    record.RuleId = ruleId;
-                    list.Add(record);
-                }
+                list.AddRange(incoming);
                 Persist(list);
             }
+        }
+
+        private static BaselineRecord Copy(BaselineRecord row, Guid id)
+        {
+            if (row == null) throw new ArgumentException("Baseline cannot contain a null row.");
+            return new BaselineRecord
+            {
+                RuleId = id, KeyPath = row.KeyPath, ValueName = row.ValueName,
+                Exists = row.Exists, ValueKind = row.ValueKind, Data = row.Data,
+                KeyLastWriteTimeUtc = row.KeyLastWriteTimeUtc, CapturedUtc = row.CapturedUtc
+            };
         }
 
         public void DeleteForRule(Guid ruleId)
@@ -64,7 +78,7 @@ namespace EverDefault.Persistence
 
             lock (_sync)
             {
-                var list = Load();
+                var list = _pending ?? new List<BaselineRecord>(Load());
                 if (list.RemoveAll(b => wanted.Contains(b.RuleId)) > 0)
                     Persist(list);
             }
@@ -74,7 +88,19 @@ namespace EverDefault.Persistence
         {
             lock (_sync)
             {
+                // Validate the file before the caller commits the matching rules.
+                Load();
                 _batchDepth++;
+            }
+        }
+
+        public void CancelBatch()
+        {
+            lock (_sync)
+            {
+                _batchDepth = 0;
+                _pending = null;
+                _index = null;
             }
         }
 
@@ -85,10 +111,12 @@ namespace EverDefault.Persistence
                 if (_batchDepth > 0)
                     _batchDepth--;
 
-                if (_batchDepth == 0 && _dirty)
+                if (_batchDepth == 0 && _pending != null)
                 {
-                    _dirty = false;
-                    Save(Load());
+                    var next = _pending;
+                    _pending = null;
+                    _index = null;
+                    Save(next);
                 }
             }
         }
@@ -97,7 +125,8 @@ namespace EverDefault.Persistence
         {
             if (_batchDepth > 0)
             {
-                _dirty = true;
+                _pending = list;
+                _index = null;
                 return;
             }
 
@@ -107,14 +136,21 @@ namespace EverDefault.Persistence
         private List<BaselineRecord> Load()
         {
             if (_cache == null)
-                _cache = JsonFile.Read<List<BaselineRecord>>(_path) ?? new List<BaselineRecord>();
-            return _cache;
+            {
+                // A damaged baseline is not evidence that the original value was absent.
+                var rows = JsonFile.ReadStrict<List<BaselineRecord>>(_path) ?? new List<BaselineRecord>();
+                if (rows.Contains(null))
+                    throw new InvalidDataException("Invalid null baseline.");
+                _cache = rows;
+            }
+            return _pending ?? _cache;
         }
 
         private void Save(List<BaselineRecord> list)
         {
             JsonFile.Write(_path, list);
             _cache = list;
+            _index = null;
         }
     }
 }

@@ -97,6 +97,9 @@ namespace EverDefault.Ipc
 
         /// <summary>Id of the newest log entry; clients use it to fetch only new entries.</summary>
         public long LogLastId { get; set; }
+
+        /// <summary>Changes on clear, even if the next append reuses the previous last ID.</summary>
+        public int LogGeneration { get; set; }
     }
 
     /// <summary>One "This PC" / Desktop namespace item discovered by the service.</summary>

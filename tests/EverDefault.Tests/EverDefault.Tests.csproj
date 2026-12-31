@@ -20,6 +20,11 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\EverDefault.Core\EverDefault.Core.csproj" />
+    <ProjectReference Include="..\..\src\EverDefault.App\EverDefault.App.csproj" />
+    <Reference Include="PresentationFramework" />
+    <Reference Include="PresentationCore" />
+    <Reference Include="WindowsBase" />
+    <Reference Include="System.Xaml" />
     <ProjectReference Include="..\..\src\EverDefault.Ipc\EverDefault.Ipc.csproj" />
     <ProjectReference Include="..\..\src\EverDefault.Persistence\EverDefault.Persistence.csproj" />
     <ProjectReference Include="..\..\src\EverDefault.Registry\EverDefault.Registry.csproj" />

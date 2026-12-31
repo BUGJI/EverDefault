@@ -178,11 +178,11 @@
             </Grid.ColumnDefinitions>
 
             <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
-                <TextBlock x:Name="StatusText" Foreground="{DynamicResource SuccessBrush}"
+                <TextBlock x:Name="StatusText" Foreground="{DynamicResource SuccessBrush}" AutomationProperties.LiveSetting="Polite"
                            Visibility="Collapsed" TextWrapping="Wrap" />
                 <TextBlock x:Name="DirtyText" Text="未保存" Foreground="{DynamicResource WarningBrush}"
                            Visibility="Collapsed" />
-                <TextBlock x:Name="ValidationText" Style="{StaticResource DangerText}"
+                <TextBlock x:Name="ValidationText" Style="{StaticResource DangerText}" AutomationProperties.LiveSetting="Assertive" TextWrapping="Wrap"
                            Visibility="Collapsed" />
             </StackPanel>
 

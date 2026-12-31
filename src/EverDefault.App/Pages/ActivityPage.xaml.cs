@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
+using Microsoft.Win32;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -20,6 +22,10 @@ namespace EverDefault.App
         private List<RuleRow> _lastRules;
         private string _filter = "all";
         private int _pendingCount;
+        private int _logGeneration;
+        private bool _clearing;
+        private bool _exporting;
+        private List<ActivityItem> _visible = new List<ActivityItem>();
         private ActivityItem _highlighted;
         private const string EmptyNoActivityText = "还没有活动。保护生效后，这里会显示每一次拦截。";
         private readonly DispatcherTimer _highlightTimer = new DispatcherTimer
@@ -45,6 +51,17 @@ namespace EverDefault.App
 
         public void ApplySnapshot(RefreshSnapshot snapshot)
         {
+            if (snapshot.NewSession || snapshot.LogReset ||
+                (snapshot.Status != null && snapshot.Status.LogGeneration != _logGeneration))
+            {
+                _logGeneration = snapshot.Status?.LogGeneration ?? 0;
+                _lastRules = null;
+                _rules = new Dictionary<Guid, RuleBase>();
+                _items = new List<ActivityItem>();
+                ActivityList.ItemsSource = null;
+                ClearPending();
+            }
+
             var logsChanged = snapshot.Logs != null && !ReferenceEquals(snapshot.Logs, _items);
             if (logsChanged)
             {
@@ -52,15 +69,15 @@ namespace EverDefault.App
                 var newCount = snapshot.Logs.Count(i => i.Id > oldMax);
                 _items = snapshot.Logs;
 
-                if (ActivityList.ItemsSource != null && newCount > 0 && !IsAtTop())
+                if (ActivityList.ItemsSource != null && (newCount > 0 || _pendingCount > 0)
+                    && _items.Count > 0 && !IsAtTop())
                 {
                     _pendingCount += newCount;
                     UpdatePendingButton();
                 }
                 else
                 {
-                    _pendingCount = 0;
-                    UpdatePendingButton();
+                    ClearPending();
                     ApplyFilter();
                 }
             }
@@ -73,9 +90,8 @@ namespace EverDefault.App
                     .ToDictionary(g => g.Key, g => g.First().Rule);
             }
 
-            ClearButton.IsEnabled = snapshot.ServiceRunning && _items.Count > 0;
-            SearchBox.IsEnabled = snapshot.ServiceRunning;
-            ClearSearchButton.IsEnabled = snapshot.ServiceRunning;
+            ClearButton.IsEnabled = !_clearing && snapshot.ServiceRunning && _items.Count > 0;
+            OfflineHint.Visibility = snapshot.ServiceRunning ? Visibility.Collapsed : Visibility.Visible;
 
             if (!logsChanged && ActivityList.ItemsSource == null)
                 ApplyFilter();
@@ -83,10 +99,18 @@ namespace EverDefault.App
 
         public void SetFilter(string filter)
         {
-            _filter = string.IsNullOrWhiteSpace(filter) ? "all" : filter;
+            _filter = filter == "failed" || filter == "blocked" || filter == "logged" ? filter : "all";
             ClearPending();
             UpdateFilterButtons();
             ApplyFilter();
+            ScrollToTop();
+        }
+
+        private void OnSearchKey(object sender, System.Windows.Input.KeyEventArgs e)
+        {
+            if (e.Key != System.Windows.Input.Key.Escape || SearchBox.Text.Length == 0) return;
+            SearchBox.Clear();
+            e.Handled = true;
         }
 
         private void OnSearchChanged(object sender, TextChangedEventArgs e)
@@ -96,6 +120,7 @@ namespace EverDefault.App
             ClearSearchButton.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
             ClearPending();
             ApplyFilter();
+            ScrollToTop();
         }
 
         private void ClearPending()
@@ -170,30 +195,64 @@ namespace EverDefault.App
             SearchBox.SelectAll();
         }
 
+        private async void OnExport(object sender, RoutedEventArgs e)
+        {
+            if (_exporting || _visible.Count == 0) return;
+            var rows = _visible;
+            var picker = new SaveFileDialog
+            {
+                Title = "导出当前筛选的 " + rows.Count + " 条活动（含路径和原始详情，请妥善保管）",
+                FileName = "EverDefault-活动-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".csv",
+                Filter = "CSV 文件 (*.csv)|*.csv", DefaultExt = ".csv", OverwritePrompt = false
+            };
+            if (picker.ShowDialog(Window.GetWindow(this)) != true) return;
+
+            string path = picker.FileName;
+            _exporting = true;
+            ExportButton.IsEnabled = false;
+            try
+            {
+                await Task.Run(() => DesktopPageTools.Export(path, rows));
+                _host.ShowInfo("已导出 " + rows.Count + " 条活动，时间使用 UTC。");
+            }
+            catch (Exception ex)
+            {
+                _host.ShowWarning("导出失败，请使用未占用的新文件名并检查目录权限。\n" + ex.Message);
+            }
+            finally
+            {
+                _exporting = false;
+                ExportButton.IsEnabled = _visible.Count > 0;
+            }
+        }
+
         private async void OnClear(object sender, RoutedEventArgs e)
         {
-            if (_items.Count == 0)
-                return;
-
-            if (!_host.Confirm("清空全部 " + _items.Count + " 条活动记录？此操作不可恢复。\n"
-                               + "这不会影响正在生效的保护规则。", "清空记录", true))
-                return;
-
-            var response = await _host.SendAsync(IpcProtocol.CommandClearLog);
-            if (!response.Success)
-            {
-                _host.ShowWarning("清空失败：" + response.Error);
-                return;
-            }
-
-            _items = new List<ActivityItem>();
-            ClearPending();
-            ActivityList.ItemsSource = null;
+            if (_clearing || _items.Count == 0 || !_host.ServiceRunning) return;
+            if (!_host.Confirm("清空后台全部活动记录？包括当前筛选隐藏和尚未加载的记录。\n"
+                               + "此操作不可恢复，保护规则会保留。", "清空记录", true)) return;
+            _clearing = true;
             ClearButton.IsEnabled = false;
-            EmptyHint.Text = EmptyNoActivityText;
-            EmptyHint.Visibility = Visibility.Visible;
-            _host.ShowInfo("已清空活动记录。");
-            _host.Refresh();
+            try
+            {
+                var response = await _host.SendAsync(IpcProtocol.CommandClearLog);
+                if (!response.Success)
+                {
+                    _host.ShowWarning("清空失败。" + response.Error);
+                    return;
+                }
+                _items = new List<ActivityItem>();
+                ClearPending();
+                ApplyFilter();
+                _host.ShowInfo("已清空活动记录。");
+                _host.Refresh();
+            }
+            catch (Exception ex) { _host.ShowWarning("无法确认清空结果，请刷新。\n" + ex.Message); }
+            finally
+            {
+                _clearing = false;
+                ClearButton.IsEnabled = _host.ServiceRunning && _items.Count > 0;
+            }
         }
 
         public void Highlight(Guid? ruleId)
@@ -229,10 +288,7 @@ namespace EverDefault.App
         private void OnFilter(object sender, RoutedEventArgs e)
         {
             var button = sender as ToggleButton;
-            _filter = button == null ? "all" : (button.Tag as string ?? "all");
-            ClearPending();
-            UpdateFilterButtons();
-            ApplyFilter();
+            SetFilter(button == null ? null : button.Tag as string);
         }
 
         private void UpdateFilterButtons()
@@ -240,6 +296,7 @@ namespace EverDefault.App
             StyleButton(AllButton, _filter == "all");
             StyleButton(BlockedButton, _filter == "blocked");
             StyleButton(FailedButton, _filter == "failed");
+            StyleButton(LoggedButton, _filter == "logged");
         }
 
         private static void StyleButton(ToggleButton button, bool selected)
@@ -249,24 +306,15 @@ namespace EverDefault.App
 
         private void ApplyFilter()
         {
-            IEnumerable<ActivityItem> filtered = _items;
-            if (_filter == "blocked")
-                filtered = filtered.Where(i => i.IsBlocked);
-            else if (_filter == "failed")
-                filtered = filtered.Where(i => i.IsFailed);
-
             var query = (SearchBox.Text ?? string.Empty).Trim();
-            if (query.Length > 0)
-            {
-                filtered = filtered.Where(i =>
-                    SearchText.Matches(i.Title, query)
-                    || SearchText.Matches(i.Detail, query)
-                    || SearchText.Matches(i.RuleName, query)
-                    || SearchText.Matches(i.RawDetail, query));
-            }
-
-            var list = filtered.ToList();
-            ActivityList.ItemsSource = CompressDuplicates(list);
+            var terms = DesktopPageTools.Terms(query);
+            var list = _items.Where(item => DesktopPageTools.Matches(item, _filter, terms)).ToList();
+            var groups = DesktopPageTools.GroupRows(list);
+            _visible = list;
+            ActivityList.ItemsSource = groups;
+            ExportButton.IsEnabled = list.Count > 0 && !_exporting;
+            ResultCount.Text = "已加载 " + _items.Count + " 条，匹配 " + list.Count + " 条"
+                + (groups.Count < list.Count ? "，合并为 " + groups.Count + " 组" : "");
 
             var hint = list.Count == 0
                 ? (_filter == "all" && query.Length == 0
@@ -277,43 +325,6 @@ namespace EverDefault.App
             EmptyHint.Visibility = string.IsNullOrEmpty(hint) ? Visibility.Collapsed : Visibility.Visible;
         }
 
-        /// <summary>
-        /// Collapses identical records raised together (same rule, minute and message) into one row
-        /// with a "×N" badge instead of filling the whole page with duplicates.
-        /// </summary>
-        private static List<ActivityItem> CompressDuplicates(List<ActivityItem> items)
-        {
-            var display = new List<ActivityItem>(items.Count);
-            var groups = new Dictionary<string, ActivityItem>(StringComparer.Ordinal);
-            foreach (var item in items)
-            {
-                if (item == null)
-                    continue;
-
-                var key = (item.RuleId.HasValue ? item.RuleId.Value.ToString("N") : string.Empty)
-                          + "|" + (item.TimeText ?? string.Empty)
-                          + "|" + (item.Title ?? string.Empty)
-                          + "|" + (item.Detail ?? string.Empty)
-                          + "|" + (item.RawDetail ?? string.Empty)
-                          + "|" + item.FilterKey
-                          + "|" + (item.IsLogged ? "1" : "0");
-
-                ActivityItem first;
-                if (groups.TryGetValue(key, out first))
-                {
-                    first.DuplicateCount = first.DuplicateCount + 1;
-                }
-                else
-                {
-                    item.DuplicateCount = 1;
-                    groups[key] = item;
-                    display.Add(item);
-                }
-            }
-
-            return display;
-        }
-
         private async void OnAdjust(object sender, RoutedEventArgs e)
         {
             var button = sender as Button;
@@ -322,8 +333,11 @@ namespace EverDefault.App
                 return;
 
             RuleBase rule;
-            if (!_rules.TryGetValue(item.RuleId.Value, out rule))
+            if (!_host.ServiceRunning || !_rules.TryGetValue(item.RuleId.Value, out rule))
+            {
+                _host.ShowWarning("服务未连接或这条规则已移除，请刷新后再试。");
                 return;
+            }
 
             var window = new RuleEditorWindow(_host, rule.Module, rule)
             {

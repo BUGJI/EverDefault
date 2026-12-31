@@ -98,5 +98,22 @@ namespace EverDefault.App
         public List<ActivityItem> Logs { get; set; }
 
         public bool LogsChanged { get; set; }
+
+        public bool NewSession { get; set; }
+
+        public bool RulesUnavailable { get; set; }
+
+        internal RefreshSnapshot ForPage(bool newSession)
+        {
+            if (NewSession == newSession)
+                return this;
+            var copy = (RefreshSnapshot)MemberwiseClone();
+            copy.NewSession = newSession;
+            return copy;
+        }
+
+        public bool LogUnavailable { get; set; }
+
+        public bool LogReset { get; set; }
     }
 }

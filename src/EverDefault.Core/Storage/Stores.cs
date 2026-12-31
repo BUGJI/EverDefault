@@ -28,6 +28,9 @@ namespace EverDefault.Core.Storage
         void BeginBatch();
 
         void EndBatch();
+
+        /// <summary>Abandons all uncommitted changes in the current batch.</summary>
+        void CancelBatch();
     }
 
     public interface IChangeLogStore

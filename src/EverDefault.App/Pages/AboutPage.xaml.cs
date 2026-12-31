@@ -1,4 +1,3 @@
-using System;
 using System.Reflection;
 using System.Windows.Controls;
 
@@ -6,21 +5,26 @@ namespace EverDefault.App
 {
     public partial class AboutPage : UserControl, IAppPage
     {
+        private static readonly string ClientVersion = "界面版本 " + AppVersion();
+
         public AboutPage()
         {
             InitializeComponent();
-            VersionText.Text = "界面版本 " + AppVersion();
+            VersionText.Text = ClientVersion;
         }
 
         public void ApplySnapshot(RefreshSnapshot snapshot)
         {
-            if (snapshot.ServiceRunning && snapshot.Status != null
-                && !string.IsNullOrEmpty(snapshot.Status.Version))
+            var status = snapshot.Status;
+            var text = ClientVersion;
+            if (snapshot.ServiceRunning && status != null)
             {
-                VersionText.Text = "界面版本 " + AppVersion()
-                    + "   |   服务版本 " + snapshot.Status.Version
-                    + "   |   " + snapshot.Status.OsDescription;
+                if (!string.IsNullOrWhiteSpace(status.Version))
+                    text += "   |   服务版本 " + status.Version;
+                if (!string.IsNullOrWhiteSpace(status.OsDescription))
+                    text += "   |   " + status.OsDescription;
             }
+            if (VersionText.Text != text) VersionText.Text = text;
         }
 
         private static string AppVersion()

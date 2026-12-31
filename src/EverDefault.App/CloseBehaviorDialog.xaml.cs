@@ -21,6 +21,8 @@ namespace EverDefault.App
             };
         }
 
+        public bool? HideToTray { get; private set; }
+
         public bool RememberChoice
         {
             get { return RememberBox.IsChecked == true; }
@@ -28,12 +30,14 @@ namespace EverDefault.App
 
         private void OnHide(object sender, RoutedEventArgs e)
         {
+            HideToTray = true;
             DialogResult = true;
         }
 
         private void OnExit(object sender, RoutedEventArgs e)
         {
-            DialogResult = false;
+            HideToTray = false;
+            DialogResult = true;
         }
 
         private void OnCancel(object sender, RoutedEventArgs e)

@@ -35,11 +35,18 @@ namespace EverDefault.App
         private readonly ToastPresenter _toasts;
         private TrayIconHost _tray;
 
+        private readonly HashSet<IAppPage> _sessionPages = new HashSet<IAppPage>();
         private bool _refreshing;
+        private bool _refreshPending;
+        private bool _closed;
+        private bool _settingsLoading;
+        private int _settingsVersion;
+        private DateTime _lastTimeRefresh;
         private bool _serviceRunning;
         private bool _settingsLoaded;
         private bool _reloadRequested;
         private bool _onboardingShown;
+        private bool _openingWizard;
         private bool _suppressNav;
         private string _currentPageKey = "home";
         private RefreshSnapshot _lastSnapshot;
@@ -54,7 +61,7 @@ namespace EverDefault.App
             WindowPlacement.Restore(this);
 
             _polling = new StatusPollingService(_client);
-            _backup = new BackupService(this, this, () => _timer.Stop(), () => _timer.Start());
+            _backup = new BackupService(this, this, () => _timer.Stop(), () => { if (!_closed) _timer.Start(); });
             _updates = new UpdateService(this, () => IsVisible, this);
             _toasts = new ToastPresenter(ToastBanner, ToastText, key => TryFindResource(key) as Brush, ToastIcon);
 
@@ -83,7 +90,11 @@ namespace EverDefault.App
                     handler(message);
             };
 
-            _timer.Tick += (sender, args) => Refresh();
+            _timer.Tick += (sender, args) =>
+            {
+                if (!_refreshing) Refresh();
+                _updates.Tick();
+            };
             _timer.Start();
             _pauseTimer.Tick += (sender, args) => UpdatePauseBannerText();
 
@@ -208,6 +219,15 @@ namespace EverDefault.App
             base.OnClosing(e);
         }
 
+        protected override void OnClosed(EventArgs e)
+        {
+            _closed = true;
+            _timer.Stop();
+            _pauseTimer.Stop();
+            _toasts.Hide();
+            base.OnClosed(e);
+        }
+
         private void OnMinimize(object sender, RoutedEventArgs e)
         {
             WindowState = WindowState.Minimized;
@@ -317,9 +337,7 @@ namespace EverDefault.App
 
             _currentPageKey = key;
 
-            var appPage = _pages[key] as IAppPage;
-            if (appPage != null && _lastSnapshot != null)
-                appPage.ApplySnapshot(_lastSnapshot);
+            ApplyToCurrentPage(_lastSnapshot);
 
             if (key == "settings")
                 _settingsPage.OnActivated();
@@ -337,24 +355,52 @@ namespace EverDefault.App
                 return;
 
             var page = CurrentPage();
-            if (page != null)
-                page.ApplySnapshot(snapshot);
+            if (page == null || _closed) return;
+
+            var now = DateTime.UtcNow;
+            if (snapshot.Logs != null && (page == _homePage || page == _activityPage)
+                && (now < _lastTimeRefresh || now - _lastTimeRefresh >= TimeSpan.FromSeconds(30)))
+            {
+                _lastTimeRefresh = now;
+                foreach (var item in snapshot.Logs)
+                    item.TimeText = ActivityFactory.Relative(item.Utc);
+            }
+
+            // A page can be hidden for the entire first poll after a service restart.
+            page.ApplySnapshot(snapshot.ForPage(snapshot.ServiceRunning && _sessionPages.Add(page)));
         }
 
         public async void Refresh()
         {
+            if (_closed) return;
             if (_refreshing)
+            {
+                _refreshPending = true;
                 return;
+            }
 
             _refreshing = true;
             try
             {
-                var snapshot = await Task.Run(() => _polling.Fetch());
-                ApplySnapshot(snapshot);
+                do
+                {
+                    _refreshPending = false;
+                    RefreshSnapshot snapshot;
+                    try
+                    {
+                        snapshot = await Task.Run(() => _polling.Fetch());
+                    }
+                    catch (Exception ex)
+                    {
+                        snapshot = new RefreshSnapshot { StatusError = ex.Message };
+                    }
+                    if (!_closed) ApplySnapshot(snapshot);
+                }
+                while (_refreshPending && !_closed);
             }
             catch (Exception ex)
             {
-                SetStatus("连接后台保护时出错：" + ex.Message, "DangerBrush", true);
+                if (!_closed) ShowWarning("刷新页面时出错。" + ex.Message);
             }
             finally
             {
@@ -364,26 +410,35 @@ namespace EverDefault.App
 
         private void ApplySnapshot(RefreshSnapshot snapshot)
         {
+            if (snapshot.NewSession)
+            {
+                _sessionPages.Clear();
+                _notifications.Reset();
+                _settingsLoaded = false;
+                _settingsVersion++;
+            }
+
             _serviceRunning = snapshot.ServiceRunning;
-            snapshot.ServiceStarting = !snapshot.ServiceRunning
+            snapshot.ServiceStarting = !snapshot.ServiceRunning && !snapshot.RulesUnavailable
                                        && (DateTime.UtcNow - _startedUtc).TotalSeconds < 10;
             _lastSnapshot = snapshot;
 
-            ServiceBanner.Visibility = snapshot.ServiceRunning ? Visibility.Collapsed : Visibility.Visible;
-            ServiceBannerText.Text = snapshot.ServiceStarting
-                ? "正在启动后台保护…"
-                : "后台保护未运行";
-            ServiceBannerButton.Visibility = snapshot.ServiceStarting
-                ? Visibility.Collapsed
-                : Visibility.Visible;
+            ServiceBanner.Visibility = snapshot.ServiceRunning && !snapshot.LogUnavailable
+                ? Visibility.Collapsed : Visibility.Visible;
+            ServiceBannerText.Text = snapshot.LogUnavailable
+                ? "活动记录暂时无法同步，正在重试。"
+                : snapshot.RulesUnavailable ? snapshot.StatusError
+                : snapshot.ServiceStarting ? "正在连接后台保护…" : "暂时无法连接后台保护";
+            ServiceBannerButton.Visibility = snapshot.ServiceStarting || snapshot.RulesUnavailable || snapshot.ServiceRunning
+                ? Visibility.Collapsed : Visibility.Visible;
 
             var protectionPaused = false;
             var trayState = TrayProtectionState.Unavailable;
 
             if (!snapshot.ServiceRunning)
             {
-                SetStatus(snapshot.ServiceStarting ? "正在启动后台保护…" : "后台保护未运行",
-                    snapshot.ServiceStarting ? "WarningBrush" : "DangerBrush", true);
+                SetStatus(snapshot.RulesUnavailable ? "正在重新同步规则…" : ServiceBannerText.Text,
+                    snapshot.ServiceStarting || snapshot.RulesUnavailable ? "WarningBrush" : "DangerBrush", true);
             }
             else
             {
@@ -402,10 +457,14 @@ namespace EverDefault.App
                     SetStatus("保护已暂停", "WarningBrush");
                     trayState = TrayProtectionState.Paused;
                 }
+                else if (count == 0 || !snapshot.Rules.Any(row => row.Rule.Enabled))
+                {
+                    SetStatus(count == 0 ? "还没有保护项" : "全部保护项已停用", "WarningBrush");
+                }
                 else
                 {
                     SetStatus(
-                        "保护中 · " + count + " 项",
+                        "保护中 · " + snapshot.Rules.Count(row => row.Rule.Enabled) + " 项",
                         "SuccessBrush");
                     trayState = TrayProtectionState.Active;
                 }
@@ -420,14 +479,16 @@ namespace EverDefault.App
             if (IsVisible && WindowState != WindowState.Minimized)
                 ApplyToCurrentPage(snapshot);
 
-            if (snapshot.LogsChanged)
-                _notifications.Process(snapshot.Logs, _lastSettings);
-
-            if (snapshot.ServiceRunning && !_settingsLoaded)
+            if (snapshot.LogReset)
             {
-                _settingsLoaded = true;
-                LoadAndApplySettings();
+                _notifications.Reset();
+                _notifications.Process(Array.Empty<ActivityItem>(), null);
             }
+            if (snapshot.LogsChanged)
+                _notifications.Process(snapshot.Logs, _settingsLoaded ? _lastSettings : null);
+
+            if (snapshot.ServiceRunning && !_settingsLoaded && !_settingsLoading)
+                LoadAndApplySettings();
 
             if (snapshot.ServiceRunning && snapshot.Status != null
                 && snapshot.Status.HostMode == ServiceHostMode.Service && !_reloadRequested)
@@ -436,33 +497,40 @@ namespace EverDefault.App
                 _ = SendAsync(IpcProtocol.CommandReloadRules);
             }
 
-            if (_lastSettings != null)
+            if (_settingsLoaded && _lastSettings != null)
                 MaybeShowOnboarding(_lastSettings);
         }
 
         private async void LoadAndApplySettings()
         {
+            _settingsLoading = true;
+            var version = _settingsVersion;
             try
             {
                 var response = await SendAsync(IpcProtocol.CommandGetSettings);
-                if (!response.Success)
+                if (_closed || !_serviceRunning || version != _settingsVersion || response?.Success != true)
                     return;
-
                 var settings = PipeJson.Deserialize<AppSettings>(response.Payload);
                 if (settings != null)
                     ApplyUserSettings(settings);
             }
             catch (Exception)
             {
-                // Settings are optional; ignore transient failures.
+                // Retry on the next poll. A failed read is not a loaded settings snapshot.
+            }
+            finally
+            {
+                _settingsLoading = false;
             }
         }
 
         public void ApplyUserSettings(AppSettings settings)
         {
-            if (settings == null)
+            if (_closed || settings == null)
                 return;
 
+            _settingsVersion++;
+            _settingsLoaded = true;
             _lastSettings = settings;
 
             try
@@ -486,8 +554,7 @@ namespace EverDefault.App
             ApplyAdvancedMode(settings.AdvancedMode);
             _homePage.ApplySettings(settings);
 
-            if (settings.CheckForUpdates)
-                _updates.CheckIfDue(settings.UpdateCheckInterval);
+            _updates.Configure(settings.CheckForUpdates, settings.UpdateCheckInterval);
 
             MaybeShowOnboarding(settings);
         }
@@ -508,12 +575,13 @@ namespace EverDefault.App
 
         private void MaybeShowOnboarding(AppSettings settings)
         {
-            if (_onboardingShown)
+            if (_onboardingShown || _openingWizard)
                 return;
 
             if (settings.OnboardingCompleted || OnboardingState.IsCompleted)
             {
-                OnboardingState.MarkCompleted();
+                _onboardingShown = true;
+                if (settings.OnboardingCompleted) OnboardingState.MarkCompleted();
                 return;
             }
 
@@ -532,29 +600,36 @@ namespace EverDefault.App
                 return;
             }
 
-            var settings = _lastSettings;
-            if (settings == null)
+            if (_openingWizard) return;
+            _openingWizard = true;
+            try
             {
-                try
+                if (!await _settingsPage.SaveNowAsync())
                 {
-                    var response = await SendAsync(IpcProtocol.CommandGetSettings);
-                    if (response.Success)
-                        settings = PipeJson.Deserialize<AppSettings>(response.Payload);
+                    ShowWarning("请先保存设置页中的修改。");
+                    return;
                 }
-                catch (Exception)
-                {
-                    // Reported below; do not fall back to defaults or saving would overwrite settings.
-                }
-            }
 
-            if (settings == null)
+                var version = _settingsVersion;
+                var response = await SendAsync(IpcProtocol.CommandGetSettings);
+                var settings = response?.Success == true ? PipeJson.Deserialize<AppSettings>(response.Payload) : null;
+                if (_closed) return;
+                if (!_serviceRunning || version != _settingsVersion || settings == null)
+                {
+                    ShowWarning("暂时无法确认当前设置，请稍后重试。");
+                    return;
+                }
+                _onboardingShown = true;
+                ShowWizard(settings);
+            }
+            catch (Exception ex)
             {
-                ShowWarning("暂时无法读取当前设置，请稍后再试。");
-                return;
+                if (!_closed) ShowWarning("打开首次设置向导失败。" + ex.Message);
             }
-
-            _onboardingShown = true;
-            ShowWizard(settings);
+            finally
+            {
+                _openingWizard = false;
+            }
         }
 
         private void ShowWizard(AppSettings settings)
@@ -563,7 +638,8 @@ namespace EverDefault.App
                 ? new List<RuleBase>()
                 : _lastSnapshot.Rules.Select(r => r.Rule).ToList();
 
-            var window = new FirstRunWindow(this, settings, existing) { Owner = this };
+            var draft = PipeJson.Deserialize<AppSettings>(PipeJson.Serialize(settings));
+            var window = new FirstRunWindow(this, draft, existing) { Owner = this };
             window.ShowDialog();
 
             // Closing the wizard with the title-bar X means "later", not "already configured".
@@ -571,36 +647,20 @@ namespace EverDefault.App
                 return;
 
             OnboardingState.MarkCompleted();
-
-            if (!settings.OnboardingCompleted)
-            {
-                settings.OnboardingCompleted = true;
-                _ = SaveSettingsSilently(settings);
-            }
-
+            if (_currentPageKey == "settings") _settingsPage.OnActivated();
             Refresh();
         }
 
-        private async Task SaveSettingsSilently(AppSettings settings)
+        public async Task<bool> ConfirmExitAsync()
         {
-            try
-            {
-                await SendAsync(IpcProtocol.CommandSaveSettings, settings);
-                ApplyUserSettings(settings);
-            }
-            catch (Exception)
-            {
-                // Onboarding state is best-effort; the wizard can be reopened from Settings.
-            }
-        }
-
-        public bool ConfirmExit()
-        {
-            var hasUnsaved = _pages.Values
+            var saved = await _settingsPage.SaveNowAsync();
+            if (_closed) return false;
+            var hasUnsaved = !saved || _pages.Values
                 .OfType<INavigationGuard>()
                 .Any(guard => guard.HasUnsavedChanges);
-            return !hasUnsaved
-                   || Confirm("当前页面还有未保存的修改，退出后会丢失。\n\n仍要退出吗？", "仍要退出", true);
+            if (!hasUnsaved) return true;
+            ShowFromTray();
+            return Confirm("仍有未保存的修改，退出后会丢失。\n\n仍要退出吗？", "仍要退出", true);
         }
 
         public void OpenRuleById(Guid? ruleId)
@@ -817,8 +877,9 @@ namespace EverDefault.App
                     list.Add(Command("\uE769", "暂停保护 15 分钟", "适合临时切换默认程序", () => PauseFor(15)));
                 }
 
-                list.Add(Command("\uE72C", "立即检查并修复", "按当前规则检查一次并改回不一致的设置",
-                    () => { var ignored = _homePage.RunNowAsync(); }));
+                if (HomePage.CanRunNow(_lastSnapshot))
+                    list.Add(Command("\uE72C", "立即检查并修复", "按当前规则检查一次并改回不一致的设置",
+                        () => { var ignored = _homePage.RunNowAsync(() => _lastSnapshot); }));
             }
 
             list.Add(Command("\uE72C", "刷新状态", "重新读取后台保护状态 (F5)", Refresh));

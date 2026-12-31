@@ -225,26 +225,16 @@ namespace EverDefault.App
             check.IsEnabled = false;
             try
             {
-                foreach (var rule in item.Rules)
+                var changed = RuleClone.CloneAll(item.Rules);
+                foreach (var rule in changed)
                     rule.Enabled = enabled;
 
-                var saved = await SaveRules(item.Rules, enabled ? "已启用保护。" : "已停用保护。", false);
-                if (saved)
-                {
-                    ProtectionBuilder.ApplyStatus(item);
-                    UpdateActionButtons();
-                    _host.Refresh();
-                    return;
-                }
-
-                foreach (var rule in item.Rules)
-                    rule.Enabled = !enabled;
-                item.Enabled = !enabled;
-                check.IsChecked = !enabled;
-                _host.Refresh();
+                await SaveRules(changed, enabled ? "已启用保护。" : "已停用保护。");
             }
             finally
             {
+                // Keep the binding alive on failure. A successful poll supplies the new state.
+                check.GetBindingExpression(CheckBox.IsCheckedProperty)?.UpdateTarget();
                 check.IsEnabled = true;
             }
         }
@@ -310,13 +300,14 @@ namespace EverDefault.App
 
             var minutes = MinutesFrom(sender);
             var until = minutes > 0 ? DateTime.UtcNow.AddMinutes(minutes) : (DateTime?)null;
-            foreach (var rule in item.Rules)
+            var changed = RuleClone.CloneAll(item.Rules);
+            foreach (var rule in changed)
                 rule.PausedUntilUtc = until;
 
             var message = minutes > 0
                 ? "已暂停 " + DescribeDuration(minutes) + "，到时会自动恢复。"
                 : "已恢复保护。";
-            await SaveRules(item.Rules, message);
+            await SaveRules(changed, message);
         }
 
         private async void OnPauseAll(object sender, RoutedEventArgs e)
@@ -426,8 +417,17 @@ namespace EverDefault.App
                 return outcome.Saved;
             }
 
-            var payload = list.Select(RuleCodec.Serialize).ToList();
-            var response = await _host.SendAsync(IpcProtocol.CommandSaveRules, payload);
+            IpcResponse response;
+            try
+            {
+                var payload = list.Select(RuleCodec.Serialize).ToList();
+                response = await _host.SendAsync(IpcProtocol.CommandSaveRules, payload)
+                           ?? IpcResponse.Fail("未收到保存结果。");
+            }
+            catch (Exception ex)
+            {
+                response = IpcResponse.Fail(ex.Message);
+            }
 
             if (refresh)
                 _host.Refresh();

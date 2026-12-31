@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using EverDefault.Core.Model;
 using EverDefault.Persistence.Json;
+using Newtonsoft.Json.Linq;
 
 namespace EverDefault.Persistence
 {
@@ -17,6 +18,7 @@ namespace EverDefault.Persistence
 
         private readonly object _sync = new object();
         private readonly string _directory;
+        private Dictionary<string, FileInfo> _verified = new Dictionary<string, FileInfo>(StringComparer.OrdinalIgnoreCase);
 
         public NameSpaceBackupStore()
             : this(DataPaths.NameSpaceBackupDirectory)
@@ -45,7 +47,7 @@ namespace EverDefault.Persistence
                 return null;
 
             lock (_sync)
-                return JsonFile.Read<NameSpaceBackup>(PathFor(id));
+                return ReadMatching(id);
         }
 
         public string Save(NameSpaceBackup backup)
@@ -60,12 +62,16 @@ namespace EverDefault.Persistence
                     backup.Id = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss")
                                 + "-" + Guid.NewGuid().ToString("N").Substring(0, 8);
                 }
+                else if (!IsValidId(backup.Id))
+                {
+                    throw new ArgumentException("Invalid backup ID.", nameof(backup));
+                }
 
                 if (backup.CreatedUtc == default(DateTime))
                     backup.CreatedUtc = DateTime.UtcNow;
 
                 JsonFile.Write(PathFor(backup.Id), backup);
-                Trim();
+                Trim(backup.Id);
                 return backup.Id;
             }
         }
@@ -86,17 +92,26 @@ namespace EverDefault.Persistence
             }
         }
 
+        private NameSpaceBackup ReadMatching(string id)
+        {
+            var backup = JsonFile.Read<NameSpaceBackup>(PathFor(id));
+            return backup != null && string.Equals(backup.Id, id, StringComparison.OrdinalIgnoreCase)
+                ? backup : null;
+        }
+
         private List<NameSpaceBackup> LoadAll()
         {
             var result = new List<NameSpaceBackup>();
             if (!Directory.Exists(_directory))
                 return result;
 
-            foreach (var path in Directory.GetFiles(_directory, "*.json"))
+            foreach (var path in Directory.EnumerateFiles(_directory, "*.json"))
             {
                 try
                 {
-                    var backup = JsonFile.Read<NameSpaceBackup>(path);
+                    var id = Path.GetFileNameWithoutExtension(path);
+                    if (!IsValidId(id)) continue;
+                    var backup = ReadMatching(id);
                     if (backup != null)
                         result.Add(backup);
                 }
@@ -109,25 +124,57 @@ namespace EverDefault.Persistence
             return result;
         }
 
-        private void Trim()
+        private void Trim(string justSaved)
         {
-            var stale = Directory.GetFiles(_directory, "*.json")
-                .Select(path => new FileInfo(path))
-                .OrderByDescending(info => info.LastWriteTimeUtc)
-                .Skip(MaxBackups)
-                .ToList();
+            List<FileInfo> candidates;
+            try
+            {
+                // A clock change or tied timestamps must not evict the file just saved.
+                candidates = new DirectoryInfo(_directory).EnumerateFiles("*.json")
+                    .Where(file => IsValidId(Path.GetFileNameWithoutExtension(file.Name)) &&
+                        !string.Equals(Path.GetFileNameWithoutExtension(file.Name), justSaved,
+                            StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                if (candidates.Count < MaxBackups) return;
+                candidates = candidates.OrderByDescending(file => file.LastWriteTimeUtc)
+                    .ThenByDescending(file => file.Name, StringComparer.OrdinalIgnoreCase).ToList();
+            }
+            catch (IOException) { return; }
+            catch (UnauthorizedAccessException) { return; }
 
-            foreach (var info in stale)
+            var retained = new Dictionary<string, FileInfo>(StringComparer.OrdinalIgnoreCase);
+            foreach (var file in candidates)
             {
                 try
                 {
-                    info.Delete();
+                    // Cache only the retained files' directory metadata. Never use a
+                    // cached result to delete a file that may have been replaced.
+                    var keep = retained.Count < MaxBackups - 1;
+                    FileInfo previous;
+                    if (!keep || !_verified.TryGetValue(file.Name, out previous) ||
+                        previous.LastWriteTimeUtc != file.LastWriteTimeUtc || previous.Length != file.Length)
+                    {
+                        // ReadStrict leaves damaged files alone. A JSON file with an
+                        // unrelated schema or mismatched ID is not ours to remove.
+                        var document = JsonFile.ReadStrict<JObject>(file.FullName);
+                        var id = document?.GetValue("Id", StringComparison.OrdinalIgnoreCase);
+                        if (id == null || id.Type != JTokenType.String ||
+                            !string.Equals((string)id, Path.GetFileNameWithoutExtension(file.Name),
+                                StringComparison.OrdinalIgnoreCase) ||
+                            !(document.GetValue("Keys", StringComparison.OrdinalIgnoreCase) is JArray))
+                            continue;
+                    }
+                    if (keep)
+                        retained[file.Name] = file;
+                    else
+                        file.Delete();
                 }
                 catch
                 {
                     // Best effort; retention is a convenience, not a correctness requirement.
                 }
             }
+            _verified = retained;
         }
 
         private static bool IsValidId(string id)
@@ -141,7 +188,12 @@ namespace EverDefault.Persistence
                     return false;
             }
 
-            return true;
+            // Reserved DOS device names are not ordinary files even with a .json suffix.
+            var name = id.ToUpperInvariant();
+            if (name == "CON" || name == "PRN" || name == "AUX" || name == "NUL")
+                return false;
+            return name.Length != 4 || name[3] < '0' || name[3] > '9' ||
+                (name.Substring(0, 3) != "COM" && name.Substring(0, 3) != "LPT");
         }
 
         private string PathFor(string id)

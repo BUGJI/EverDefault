@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using EverDefault.Core.Model;
 
 namespace EverDefault.App
@@ -26,75 +25,92 @@ namespace EverDefault.App
         private static readonly TimeSpan RuleGap = TimeSpan.FromSeconds(60);
 
         private readonly Dictionary<Guid, DateTime> _lastByRule = new Dictionary<Guid, DateTime>();
+        private readonly Func<DateTime> _utcNow;
         private long _lastSeenId = -1;
-        private DateTime _lastShown = DateTime.MinValue;
+        private DateTime? _lastShown;
+
+        public NotificationCenter() : this(() => DateTime.UtcNow) { }
+
+        internal NotificationCenter(Func<DateTime> utcNow)
+        {
+            _utcNow = utcNow;
+        }
 
         public event Action<NotificationMessage> Notify;
 
+        public void Reset()
+        {
+            _lastSeenId = -1;
+            _lastByRule.Clear();
+            _lastShown = null;
+        }
+
         public void Process(IEnumerable<ActivityItem> items, AppSettings settings)
         {
-            var list = (items ?? Enumerable.Empty<ActivityItem>())
-                .OrderBy(i => i.Id)
-                .ToList();
-
-            if (list.Count == 0)
+            // A failed read is different from an empty first snapshot.
+            if (items == null)
                 return;
 
-            var max = list[list.Count - 1].Id;
-
-            // The log may have been trimmed or cleared; restart from the current tail.
-            if (_lastSeenId >= 0 && max < _lastSeenId)
-                _lastSeenId = -1;
-
-            // The first snapshot is history: remember where we are and stay silent.
-            if (_lastSeenId < 0)
+            var now = _utcNow();
+            if (_lastShown.HasValue && now < _lastShown.Value)
             {
-                _lastSeenId = max;
-                return;
+                _lastShown = null;
+                _lastByRule.Clear();
             }
 
-            var newItems = list.Where(i => i.Id > _lastSeenId).ToList();
+            var handler = Notify;
+            var canShow = _lastSeenId >= 0 && handler != null && settings?.ShowNotifications == true &&
+                          (!_lastShown.HasValue || now - _lastShown.Value >= GlobalGap);
+            long max = 0;
+            ActivityItem best = null;
+            foreach (var item in items)
+            {
+                if (item == null)
+                    continue;
+
+                max = Math.Max(max, item.Id);
+                if (!canShow || item.Id <= _lastSeenId || (!item.IsBlocked && !item.IsFailed)
+                    || (item.IsFailed && !settings.NotifyOnFailure))
+                    continue;
+
+                DateTime last;
+                if (item.RuleId.HasValue && _lastByRule.TryGetValue(item.RuleId.Value, out last)
+                    && now - last < RuleGap)
+                    continue;
+
+                // One balloon per batch. Prioritize the newest actionable failure.
+                if (best == null || (item.IsFailed && !best.IsFailed)
+                    || (item.IsFailed == best.IsFailed && item.Id > best.Id))
+                    best = item;
+            }
+
+            if (max < _lastSeenId)
+                Reset();
             _lastSeenId = max;
-
-            if (settings == null || !settings.ShowNotifications)
+            if (best == null)
                 return;
 
-            var now = DateTime.Now;
-            foreach (var item in newItems)
+            _lastShown = now;
+            if (best.RuleId.HasValue)
             {
-                if (!item.IsBlocked && !item.IsFailed)
-                    continue;
-
-                if (item.IsFailed && !settings.NotifyOnFailure)
-                    continue;
-
-                if (now - _lastShown < GlobalGap)
-                    continue;
-
-                if (item.RuleId.HasValue)
+                if (_lastByRule.Count >= 16)
                 {
-                    DateTime last;
-                    if (_lastByRule.TryGetValue(item.RuleId.Value, out last)
-                        && now - last < RuleGap)
-                        continue;
+                    var stale = new List<Guid>();
+                    foreach (var pair in _lastByRule)
+                        if (now - pair.Value >= RuleGap) stale.Add(pair.Key);
+                    foreach (var id in stale)
+                        _lastByRule.Remove(id);
                 }
-
-                _lastShown = now;
-                if (item.RuleId.HasValue)
-                    _lastByRule[item.RuleId.Value] = now;
-
-                var handler = Notify;
-                if (handler == null)
-                    continue;
-
-                handler(new NotificationMessage
-                {
-                    Title = item.IsFailed ? "有一次修改没能改回" : "已改回你的设置",
-                    Text = item.Detail,
-                    RuleId = item.RuleId,
-                    IsFailure = item.IsFailed
-                });
+                _lastByRule[best.RuleId.Value] = now;
             }
+
+            handler(new NotificationMessage
+            {
+                Title = best.IsFailed ? "有一次修改没能改回" : "已改回你的设置",
+                Text = string.IsNullOrWhiteSpace(best.Detail) ? "请在活动页查看详情。" : best.Detail,
+                RuleId = best.RuleId,
+                IsFailure = best.IsFailed
+            });
         }
     }
 }

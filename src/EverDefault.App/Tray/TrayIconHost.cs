@@ -1,7 +1,9 @@
 using System;
 using System.Drawing;
 using System.IO;
+using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Threading;
 using WinForms = System.Windows.Forms;
 
 namespace EverDefault.App.Tray
@@ -23,7 +25,7 @@ namespace EverDefault.App.Tray
         private readonly Action _shutdown;
         private readonly Action _togglePause;
         private readonly Action<int> _pauseFor;
-        private readonly Func<bool> _canExit;
+        private readonly Func<Task<bool>> _canExit;
         private readonly Action<Guid?> _notificationActivated;
         private readonly Action _openActivity;
         private readonly Action _openSettings;
@@ -31,6 +33,8 @@ namespace EverDefault.App.Tray
         private readonly WinForms.ToolStripMenuItem _durationMenu;
 
         private bool _shutdownRequested;
+        private bool _exitPending;
+        private bool _disposed;
         private Guid? _lastRuleId;
         private bool? _closeToTray;
 
@@ -42,7 +46,7 @@ namespace EverDefault.App.Tray
             Action openActivity = null,
             Action openSettings = null,
             Action<int> pauseFor = null,
-            Func<bool> canExit = null)
+            Func<Task<bool>> canExit = null)
         {
             _window = window;
             _shutdown = shutdown;
@@ -57,7 +61,7 @@ namespace EverDefault.App.Tray
             {
                 Icon = LoadAppIcon(),
                 Visible = true,
-                Text = "EverDefault - 正在保护你的设置"
+                Text = "EverDefault - 正在连接后台…"
             };
 
             _menu = new WinForms.ContextMenuStrip();
@@ -77,6 +81,7 @@ namespace EverDefault.App.Tray
             _durationMenu.DropDownItems.Add("1 小时", null, (s, e) => InvokePauseFor(60));
             _durationMenu.DropDownItems.Add("8 小时", null, (s, e) => InvokePauseFor(480));
             _menu.Items.Add(_durationMenu);
+            SetState("正在连接后台…", TrayProtectionState.Unavailable);
 
             _menu.Items.Add("查看活动", null, (s, e) =>
             {
@@ -112,6 +117,7 @@ namespace EverDefault.App.Tray
                     return;
 
                 e.Cancel = true;
+                if (_exitPending) return;
 
                 var behavior = _closeToTray ?? LoadCloseBehavior();
                 if (behavior == null)
@@ -120,14 +126,12 @@ namespace EverDefault.App.Tray
                     {
                         Owner = _window.IsVisible ? _window : null
                     };
-                    var result = dialog.ShowDialog();
-                    if (!result.HasValue)
+                    if (dialog.ShowDialog() != true || !dialog.HideToTray.HasValue)
                         return;
 
+                    behavior = dialog.HideToTray;
                     if (dialog.RememberChoice)
-                        CloseToTray = result.Value;
-
-                    behavior = result.Value;
+                        CloseToTray = behavior.Value;
                 }
 
                 if (behavior.Value)
@@ -170,10 +174,13 @@ namespace EverDefault.App.Tray
         public void SetState(string text, TrayProtectionState state)
         {
             var tooltip = string.IsNullOrWhiteSpace(text) ? "EverDefault" : "EverDefault - " + text;
-            _icon.Text = tooltip.Length > 63 ? tooltip.Substring(0, 63) : tooltip;
+            if (tooltip.Length > 63)
+                tooltip = tooltip.Substring(0, char.IsHighSurrogate(tooltip[62]) ? 62 : 63);
+            if (_icon.Text != tooltip)
+                _icon.Text = tooltip;
 
             _pauseItem.Enabled = state != TrayProtectionState.Unavailable;
-            _durationMenu.Enabled = state != TrayProtectionState.Unavailable;
+            _durationMenu.Enabled = state == TrayProtectionState.Active || state == TrayProtectionState.Paused;
             _pauseItem.Text = state == TrayProtectionState.Paused
                 ? "恢复保护"
                 : state == TrayProtectionState.Disabled
@@ -194,8 +201,7 @@ namespace EverDefault.App.Tray
 
         public void ShowNotification(string title, string text, Guid? ruleId, bool failure)
         {
-            if (ruleId.HasValue)
-                _lastRuleId = ruleId;
+            _lastRuleId = ruleId;
 
             _icon.BalloonTipTitle = title;
             _icon.BalloonTipText = text;
@@ -271,14 +277,18 @@ namespace EverDefault.App.Tray
                 var uri = new Uri("pack://application:,,,/EverDefault.App;component/Assets/logo.ico");
                 var resource = Application.GetResourceStream(uri);
                 if (resource != null)
-                    return new Icon(resource.Stream);
+                {
+                    using (var stream = resource.Stream)
+                    using (var icon = new Icon(stream))
+                        return (Icon)icon.Clone();
+                }
             }
             catch (Exception)
             {
                 // Fall back to a system icon below.
             }
 
-            return SystemIcons.Shield;
+            return (Icon)SystemIcons.Shield.Clone();
         }
 
         private void ShowWindow()
@@ -296,19 +306,41 @@ namespace EverDefault.App.Tray
                 handler(minutes);
         }
 
-        private void Exit()
+        private async void Exit()
         {
-            if (_canExit != null && !_canExit())
+            if (_shutdownRequested || _exitPending)
                 return;
 
-            _shutdownRequested = true;
-            _shutdown?.Invoke();
+            _exitPending = true;
+            try
+            {
+                // Leave Window.Closing before invoking Shutdown, even if no save is pending.
+                await Dispatcher.Yield(DispatcherPriority.Background);
+                if (_shutdownRequested)
+                    return;
+                if (_canExit != null && !await _canExit())
+                    return;
+                if (_shutdownRequested)
+                    return;
+
+                _shutdownRequested = true;
+                _shutdown?.Invoke();
+            }
+            finally
+            {
+                _exitPending = false;
+            }
         }
 
         public void Dispose()
         {
+            if (_disposed) return;
+            _disposed = true;
+            _shutdownRequested = true;
+            var icon = _icon.Icon;
             _icon.Visible = false;
             _icon.Dispose();
+            icon?.Dispose();
             _menu.Dispose();
         }
 

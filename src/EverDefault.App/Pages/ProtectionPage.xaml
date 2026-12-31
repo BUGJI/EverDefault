@@ -194,7 +194,7 @@
 
                                     <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                                         <CheckBox Style="{StaticResource ToggleSwitch}"
-                                                  IsChecked="{Binding Enabled, Mode=TwoWay}"
+                                                  IsChecked="{Binding Enabled, Mode=OneWay}"
                                                   VerticalAlignment="Center" Margin="0,0,10,0"
                                                   AutomationProperties.Name="{Binding Title, StringFormat='启用或停用 {0} 的保护'}"
                                                   ToolTip="启用或停用这项保护"

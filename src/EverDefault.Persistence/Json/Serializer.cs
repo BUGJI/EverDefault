@@ -9,7 +9,11 @@ namespace EverDefault.Persistence.Json
 
         private static JsonSerializerSettings Create()
         {
-            return EverDefaultJson.Create(Formatting.Indented, DateParseHandling.DateTime);
+            var settings = EverDefaultJson.Create(Formatting.Indented, DateParseHandling.DateTime);
+            // All persisted times are UTC. Offset timestamps from older imports
+            // must not become local-clock ticks in comparisons with DateTime.UtcNow.
+            settings.DateTimeZoneHandling = DateTimeZoneHandling.Utc;
+            return settings;
         }
     }
 }

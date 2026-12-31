@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
@@ -16,7 +15,9 @@ namespace EverDefault.App
     {
         private readonly IAppHost _host;
         private readonly RuleModule _module;
-        private readonly ObservableCollection<RuleRow> _viewRows = new ObservableCollection<RuleRow>();
+        private readonly DesktopRows<RuleRow> _viewRows = new DesktopRows<RuleRow>();
+        private readonly RuleListSearch _search = new RuleListSearch();
+        private bool _hasSnapshot;
         private bool _serviceRunning;
         private Guid? _selectedId;
         private bool _suppressSelection;
@@ -65,10 +66,12 @@ namespace EverDefault.App
 
         public void ApplySnapshot(RefreshSnapshot snapshot)
         {
-            var serviceChanged = _serviceRunning != snapshot.ServiceRunning;
+            bool changed = snapshot.Rules != null && !ReferenceEquals(snapshot.Rules, _lastRules);
+            if (_hasSnapshot && !changed && _serviceRunning == snapshot.ServiceRunning) return;
+            _hasSnapshot = true;
             _serviceRunning = snapshot.ServiceRunning;
 
-            if (snapshot.Rules != null && !ReferenceEquals(snapshot.Rules, _lastRules))
+            if (changed)
             {
                 _lastRules = snapshot.Rules;
                 _allRows = snapshot.Rules.Where(r => r.Rule.Module == _module).ToList();
@@ -93,9 +96,9 @@ namespace EverDefault.App
 
                 RebuildView();
             }
-            else if (snapshot.Rules == null && serviceChanged)
+            else
             {
-                RebuildView();
+                UpdateHint();
             }
 
             OfflinePanel.Visibility = _serviceRunning ? Visibility.Collapsed : Visibility.Visible;
@@ -104,29 +107,14 @@ namespace EverDefault.App
 
         private void RebuildView()
         {
-            var text = SearchBox.Text.Trim();
             var item = FilterBox.SelectedItem as ComboBoxItem;
-            var tag = item == null ? null : item.Tag as string;
-            var filtered = _allRows.Where(r => Matches(r, text, tag)).ToList();
+            var filtered = _search.Filter(_allRows, SearchBox.Text, item?.Tag as string);
 
             _suppressSelection = true;
             try
             {
-                if (_viewRows.Count != filtered.Count ||
-                    !_viewRows.Select(r => r.Rule.Id).SequenceEqual(filtered.Select(r => r.Rule.Id)))
-                {
-                    _viewRows.Clear();
-                    foreach (var row in filtered)
-                        _viewRows.Add(row);
-                }
-                else
-                {
-                    for (var i = 0; i < filtered.Count; i++)
-                    {
-                        if (!ReferenceEquals(_viewRows[i].Rule, filtered[i].Rule))
-                            _viewRows[i].Update(filtered[i].Rule);
-                    }
-                }
+                // Do not mutate RuleRow objects shared by other snapshot consumers.
+                _viewRows.ReplaceWith(filtered);
 
                 RulesList.SelectedItem = RuleDraft.FindRow(_viewRows, _selectedId);
             }
@@ -139,11 +127,16 @@ namespace EverDefault.App
                 ? "共 " + _allRows.Count + " 条"
                 : "显示 " + filtered.Count + " / " + _allRows.Count + " 条";
 
+            UpdateHint();
+        }
+
+        private void UpdateHint()
+        {
             if (!_serviceRunning)
                 EmptyHint.Text = "后台服务未运行。";
             else if (_allRows.Count == 0)
                 EmptyHint.Text = "还没有规则。";
-            else if (filtered.Count == 0)
+            else if (_viewRows.Count == 0)
                 EmptyHint.Text = "没有匹配的规则。";
             else
                 EmptyHint.Text = string.Empty;
@@ -151,26 +144,6 @@ namespace EverDefault.App
             EmptyHint.Visibility = string.IsNullOrEmpty(EmptyHint.Text)
                 ? Visibility.Collapsed
                 : Visibility.Visible;
-        }
-
-        private static bool Matches(RuleRow row, string text, string tag)
-        {
-            if (text.Length > 0
-                && !SearchText.Matches(row.Name, text)
-                && !SearchText.Matches(row.Target, text)
-                && !SearchText.Matches(row.Summary, text)
-                && !SearchText.Matches((row.Rule as CustomRegistryRule)?.ValueName ?? "", text)
-                && row.Rule.Id.ToString("D").IndexOf(text, StringComparison.OrdinalIgnoreCase) < 0)
-            {
-                return false;
-            }
-
-            if (string.Equals(tag, "enabled", StringComparison.OrdinalIgnoreCase))
-                return row.Rule.Enabled;
-            if (string.Equals(tag, "disabled", StringComparison.OrdinalIgnoreCase))
-                return !row.Rule.Enabled;
-
-            return true;
         }
 
         private RuleRow CurrentRule()

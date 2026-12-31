@@ -14,6 +14,11 @@ namespace EverDefault.App
     public partial class ProtectionPage : UserControl, IAppPage
     {
         private readonly IAppHost _host;
+        private readonly DesktopRows<ProtectionItem> _viewItems = new DesktopRows<ProtectionItem>();
+        private readonly ProtectionListSearch _search = new ProtectionListSearch();
+        private ProtectionPauseIndex _status;
+        private Guid? _selectedItemId;
+        private bool _hasSnapshot;
         private List<ProtectionItem> _allItems = new List<ProtectionItem>();
         private List<RuleRow> _lastRules;
         private bool _serviceRunning;
@@ -23,31 +28,35 @@ namespace EverDefault.App
         {
             _host = host;
             InitializeComponent();
+            ProtectionList.ItemsSource = _viewItems;
+            _status = new ProtectionPauseIndex(_allItems, DateTime.UtcNow);
             FilterAll.IsChecked = true;
         }
 
         public void ApplySnapshot(RefreshSnapshot snapshot)
         {
+            bool serviceChanged = !_hasSnapshot || _serviceRunning != snapshot.ServiceRunning;
+            _hasSnapshot = true;
             _serviceRunning = snapshot.ServiceRunning;
-
-            if (snapshot.Rules != null && !ReferenceEquals(snapshot.Rules, _lastRules))
+            bool rulesChanged = snapshot.Rules != null && !ReferenceEquals(snapshot.Rules, _lastRules);
+            if (rulesChanged)
             {
-                _lastRules = snapshot.Rules;
                 _allItems = ProtectionBuilder.BuildItems(snapshot.Rules.Select(r => r.Rule));
-                ApplyFilter();
+                _status = new ProtectionPauseIndex(_allItems, DateTime.UtcNow);
+                _lastRules = snapshot.Rules;
             }
-            else if (_allItems.Count > 0)
+
+            bool statusChanged = !rulesChanged && _status.Refresh(DateTime.UtcNow);
+            if (rulesChanged || statusChanged)
             {
-                // Pause deadlines expire without the rule list changing; refresh the chips/buttons.
-                var before = string.Join("|", _allItems.Select(i =>
-                    i.Enabled + ":" + i.Paused + ":" + i.StatusShort));
-                foreach (var item in _allItems)
-                    ProtectionBuilder.ApplyStatus(item);
-                var after = string.Join("|", _allItems.Select(i =>
-                    i.Enabled + ":" + i.Paused + ":" + i.StatusShort));
-                if (!string.Equals(before, after, StringComparison.Ordinal))
-                    ApplyFilter();
+                UpdateCounts();
+                // Status properties notify their bindings. Only a status-filtered
+                // view can change its membership when the clock passes a deadline.
+                if (rulesChanged || _filterTag == "paused" || _filterTag == "active")
+                    ApplyFilter(statusChanged);
             }
+            if (rulesChanged || serviceChanged || statusChanged) UpdateActionButtons();
+            if (!serviceChanged) return;
 
             ProtectCurrentButton.IsEnabled = _serviceRunning;
             AddMenuButton.IsEnabled = _serviceRunning;
@@ -60,15 +69,14 @@ namespace EverDefault.App
             FilterActive.IsEnabled = _serviceRunning;
             FilterPaused.IsEnabled = _serviceRunning;
             FilterDisabled.IsEnabled = _serviceRunning;
-            UpdateActionButtons();
         }
 
         private void UpdateActionButtons()
         {
-            var canPause = _serviceRunning && _allItems.Any(i => i.Enabled);
+            var canPause = _serviceRunning && _status.Active + _status.Paused > 0;
             PauseAllButton.IsEnabled = canPause;
             PauseAllMenuButton.IsEnabled = canPause;
-            ResumeAllButton.IsEnabled = _serviceRunning && _allItems.Any(i => i.Paused);
+            ResumeAllButton.IsEnabled = _serviceRunning && _status.Paused > 0;
         }
 
         private void OnSearchChanged(object sender, TextChangedEventArgs e)
@@ -109,22 +117,21 @@ namespace EverDefault.App
             button.ContextMenu.IsOpen = true;
         }
 
-        private void ApplyFilter()
+        private void UpdateCounts()
         {
-            var query = (SearchBox.Text ?? string.Empty).Trim();
-            var tag = _filterTag ?? "all";
-
-            // Keep the chip counts in sync with the live list, independent of the current filter.
-            var activeCount = _allItems.Count(i => i.Enabled && !i.Paused);
-            var pausedCount = _allItems.Count(i => i.Enabled && i.Paused);
-            var disabledCount = _allItems.Count(i => !i.Enabled);
             FilterAll.Content = "全部 " + _allItems.Count;
-            FilterActive.Content = "保护中 " + activeCount;
-            FilterPaused.Content = "已暂停 " + pausedCount;
-            FilterDisabled.Content = "已停用 " + disabledCount;
+            FilterActive.Content = "保护中 " + _status.Active;
+            FilterPaused.Content = "已暂停 " + _status.Paused;
+            FilterDisabled.Content = "已停用 " + _status.Disabled;
+        }
 
-            var filtered = _allItems.Where(x => Matches(x, query, tag)).ToList();
-            ProtectionList.ItemsSource = filtered;
+        private void ApplyFilter(bool statusChanged = false)
+        {
+            var filtered = _search.Filter(_allItems, SearchBox.Text, _filterTag, statusChanged);
+            var selected = ProtectionList.SelectedItem as ProtectionItem;
+            if (selected != null) _selectedItemId = selected.PrimaryId;
+            if (_viewItems.ReplaceWith(filtered) && _selectedItemId.HasValue)
+                ProtectionList.SelectedItem = filtered.Find(item => item.PrimaryId == _selectedItemId.Value);
 
             string hintText;
             if (_allItems.Count == 0)
@@ -136,25 +143,6 @@ namespace EverDefault.App
 
             EmptyHint.Text = hintText;
             EmptyHint.Visibility = string.IsNullOrEmpty(hintText) ? Visibility.Collapsed : Visibility.Visible;
-
-            UpdateActionButtons();
-        }
-
-        private static bool Matches(ProtectionItem item, string query, string tag)
-        {
-            if (query.Length > 0
-                && !SearchText.Matches(item.Title, query)
-                && !SearchText.Matches(item.Subtitle, query)
-                && !SearchText.Matches(item.ModuleText, query))
-                return false;
-
-            if (tag == "active")
-                return item.Enabled && !item.Paused;
-            if (tag == "paused")
-                return item.Enabled && item.Paused;
-            if (tag == "disabled")
-                return !item.Enabled;
-            return true;
         }
 
         private async void OnProtectCurrent(object sender, RoutedEventArgs e)

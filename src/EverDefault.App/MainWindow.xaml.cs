@@ -51,7 +51,8 @@ namespace EverDefault.App
         private string _currentPageKey = "home";
         private RefreshSnapshot _lastSnapshot;
         private AppSettings _lastSettings;
-        private string _guardState = "none";
+        private HomeFeedback _lastFeedback;
+        private bool _guardBusy;
         private DateTime? _pauseUntilUtc;
 
         public MainWindow()
@@ -432,49 +433,11 @@ namespace EverDefault.App
             ServiceBannerButton.Visibility = snapshot.ServiceStarting || snapshot.RulesUnavailable || snapshot.ServiceRunning
                 ? Visibility.Collapsed : Visibility.Visible;
 
-            var protectionPaused = false;
-            var trayState = TrayProtectionState.Unavailable;
-
-            if (!snapshot.ServiceRunning)
-            {
-                SetStatus(snapshot.RulesUnavailable ? "正在重新同步规则…" : ServiceBannerText.Text,
-                    snapshot.ServiceStarting || snapshot.RulesUnavailable ? "WarningBrush" : "DangerBrush", true);
-            }
-            else
-            {
-                var status = snapshot.Status;
-                var now = DateTime.UtcNow;
-                protectionPaused = status.PauseUntilUtc.HasValue && status.PauseUntilUtc.Value > now;
-                var count = snapshot.Rules == null ? 0 : snapshot.Rules.Count;
-
-                if (!status.MonitoringEnabled)
-                {
-                    SetStatus("保护已关闭", "WarningBrush", true);
-                    trayState = TrayProtectionState.Disabled;
-                }
-                else if (protectionPaused)
-                {
-                    SetStatus("保护已暂停", "WarningBrush");
-                    trayState = TrayProtectionState.Paused;
-                }
-                else if (count == 0 || !snapshot.Rules.Any(row => row.Rule.Enabled))
-                {
-                    SetStatus(count == 0 ? "还没有保护项" : "全部保护项已停用", "WarningBrush");
-                }
-                else
-                {
-                    SetStatus(
-                        "保护中 · " + snapshot.Rules.Count(row => row.Rule.Enabled) + " 项",
-                        "SuccessBrush");
-                    trayState = TrayProtectionState.Active;
-                }
-            }
-
-            var stateHandler = ProtectionStateChanged;
-            if (stateHandler != null)
-                stateHandler(StatusText.Text, trayState);
-
-            UpdateGuardBanner(snapshot);
+            var feedback = _lastFeedback = HomeFeedback.Describe(snapshot, DateTime.UtcNow, _lastFeedback);
+            SetStatus(feedback.Summary, feedback.ForegroundKey, !feedback.Connected || !feedback.MonitoringEnabled);
+            StatusText.ToolTip = feedback.Detail;
+            ProtectionStateChanged?.Invoke(feedback.Summary, TrayFeedback.State(feedback));
+            UpdateGuardBanner(snapshot, feedback);
 
             if (IsVisible && WindowState != WindowState.Minimized)
                 ApplyToCurrentPage(snapshot);
@@ -693,29 +656,45 @@ namespace EverDefault.App
             SaveRules(window.Rules);
         }
 
-        public async void TogglePause()
+        public void TogglePause() => ApplyGuardAction(_lastFeedback);
+
+        public void PauseFor(int minutes) => ApplyGuardAction(_lastFeedback, minutes);
+
+        private async void ApplyGuardAction(HomeFeedback displayed, int? minutes = null)
         {
-            if (_lastSnapshot == null || _lastSnapshot.Status == null)
+            if (_guardBusy || displayed?.Connected != true || _lastFeedback?.Connected != true) return;
+            // A palette can stay open across a poll. Never convert its old
+            // action into the opposite command when the visible state changes.
+            if (displayed.Paused != _lastFeedback.Paused ||
+                displayed.MonitoringEnabled != _lastFeedback.MonitoringEnabled)
+            {
+                ShowInfo("保护状态已更新，请确认当前状态后再操作。");
                 return;
+            }
 
-            var response = await ProtectionCommands.TogglePauseAsync(this, _lastSnapshot.Status);
-            if (!response.Success)
-                ShowWarning("操作失败：" + response.Error);
-
-            Refresh();
-        }
-
-        public async void PauseFor(int minutes)
-        {
-            if (_lastSnapshot == null || _lastSnapshot.Status == null)
-                return;
-
-            var response = await ProtectionCommands.PauseForAsync(
-                this, minutes, _lastSnapshot.Status.MonitoringEnabled);
-            if (!response.Success)
-                ShowWarning("操作失败：" + response.Error);
-
-            Refresh();
+            _guardBusy = true;
+            GuardBannerButton.IsEnabled = false;
+            try
+            {
+                var response = minutes.HasValue
+                    ? await ProtectionCommands.PauseForAsync(this, minutes.Value, displayed.MonitoringEnabled)
+                    : await ProtectionCommands.ApplyDisplayedActionAsync(this, displayed);
+                if (response?.Success != true)
+                    ShowWarning(response?.Error ?? "未收到后台响应，请刷新后核对。");
+            }
+            catch (Exception ex) when (!(ex is OutOfMemoryException))
+            {
+                ShowWarning("操作结果未确认，请刷新后核对。\n" + ex.Message);
+            }
+            finally
+            {
+                _guardBusy = false;
+                if (!_closed)
+                {
+                    GuardBannerButton.IsEnabled = true;
+                    Refresh();
+                }
+            }
         }
 
         private void SaveRules(IEnumerable<RuleBase> rules)
@@ -749,68 +728,48 @@ namespace EverDefault.App
         /// Keeps the amber "low guard" banner in sync with the engine state. It is shown on
         /// every page whenever protection is paused or switched off.
         /// </summary>
-        private void UpdateGuardBanner(RefreshSnapshot snapshot)
+        private void UpdateGuardBanner(RefreshSnapshot snapshot, HomeFeedback feedback)
         {
-            var state = "none";
-            DateTime? pausedUntil = null;
-            if (snapshot != null && snapshot.ServiceRunning && snapshot.Status != null)
-            {
-                if (!snapshot.Status.MonitoringEnabled)
-                {
-                    state = "disabled";
-                }
-                else if (snapshot.Status.PauseUntilUtc.HasValue
-                         && snapshot.Status.PauseUntilUtc.Value > DateTime.UtcNow)
-                {
-                    state = "paused";
-                    pausedUntil = snapshot.Status.PauseUntilUtc.Value;
-                }
-            }
-
-            _guardState = state;
-            _pauseUntilUtc = pausedUntil;
-
-            if (state == "none")
+            _pauseUntilUtc = feedback.Paused && feedback.MonitoringEnabled ? snapshot.Status.PauseUntilUtc : null;
+            if (!feedback.Connected || (feedback.MonitoringEnabled && !feedback.Paused))
             {
                 GuardBanner.Visibility = Visibility.Collapsed;
                 _pauseTimer.Stop();
                 return;
             }
 
-            if (state == "disabled")
+            GuardBannerButton.Content = feedback.PauseLabel;
+            GuardBannerButton.ToolTip = feedback.PauseHint;
+            if (!feedback.MonitoringEnabled)
             {
                 GuardBannerGlyph.Text = "\uE7BA";
-                GuardBannerText.Text = "保护已关闭";
-                GuardBannerButton.Content = "去开启保护";
+                GuardBannerText.Text = feedback.Paused ? "保护已关闭。取消暂停后仍需开启保护。" : "保护已关闭";
                 _pauseTimer.Stop();
             }
             else
             {
                 GuardBannerGlyph.Text = "\uE769";
-                GuardBannerButton.Content = "立即恢复";
                 UpdatePauseBannerText();
-                if (!_pauseTimer.IsEnabled)
-                    _pauseTimer.Start();
+                if (!_pauseTimer.IsEnabled) _pauseTimer.Start();
             }
-
             GuardBanner.Visibility = Visibility.Visible;
         }
 
         private void UpdatePauseBannerText()
         {
-            if (_guardState != "paused" || !_pauseUntilUtc.HasValue)
+            if (!_pauseUntilUtc.HasValue)
                 return;
 
             var remaining = _pauseUntilUtc.Value - DateTime.UtcNow;
             if (remaining <= TimeSpan.Zero)
             {
-                GuardBannerText.Text = "暂停已到期，正在恢复保护…";
+                GuardBannerText.Text = "暂停已到期，正在核对保护状态…";
                 _pauseTimer.Stop();
                 Refresh();
                 return;
             }
 
-            GuardBannerText.Text = "保护已暂停，剩余 " + FormatRemaining(remaining) + " 自动恢复。";
+            GuardBannerText.Text = "保护已暂停，剩余 " + FormatRemaining(remaining) + " 后结束全局暂停。";
         }
 
         private static string FormatRemaining(TimeSpan remaining)
@@ -824,23 +783,10 @@ namespace EverDefault.App
                 : string.Format("{0}:{1:00}", minutes, seconds);
         }
 
-        private async void OnGuardBannerAction(object sender, RoutedEventArgs e)
+        private void OnGuardBannerAction(object sender, RoutedEventArgs e)
         {
-            if (_guardState == "disabled")
-            {
-                Navigate("settings");
-                ShowInfo("在“设置 → 常规”中打开“启用保护”，修改后会立即保存并生效。");
-                return;
-            }
-
-            if (_guardState != "paused")
-                return;
-
-            var response = await ProtectionCommands.PauseForAsync(this, 0, true);
-            if (!response.Success)
-                ShowWarning("操作失败：" + response.Error);
-
-            Refresh();
+            if (_lastFeedback?.Connected == true && (_lastFeedback.Paused || !_lastFeedback.MonitoringEnabled))
+                ApplyGuardAction(_lastFeedback);
         }
 
         private void OnOpenPalette(object sender, RoutedEventArgs e)
@@ -864,26 +810,22 @@ namespace EverDefault.App
         {
             var list = new List<PaletteCommand>();
 
-            if (_lastSnapshot != null && _lastSnapshot.ServiceRunning && _lastSnapshot.Status != null)
+            var feedback = _lastFeedback;
+            if (feedback?.Connected == true)
             {
-                var status = _lastSnapshot.Status;
-                var paused = status.PauseUntilUtc.HasValue && status.PauseUntilUtc.Value > DateTime.UtcNow;
-                if (!status.MonitoringEnabled)
+                if (!feedback.MonitoringEnabled || feedback.Paused)
                 {
-                    list.Add(Command("\uE768", "开启保护", "恢复拦截对默认程序的修改", () => TogglePause()));
-                }
-                else if (paused)
-                {
-                    list.Add(Command("\uE768", "立即恢复保护", "结束暂停，重新开始拦截", () => PauseFor(0)));
+                    list.Add(Command("\uE768", feedback.PauseLabel, feedback.PauseHint,
+                        () => ApplyGuardAction(feedback)));
                 }
                 else
                 {
-                    list.Add(Command("\uE769", "暂停保护 1 小时", "暂停期间不会改回任何修改", () => PauseFor(60)));
-                    list.Add(Command("\uE769", "暂停保护 15 分钟", "适合临时切换默认程序", () => PauseFor(15)));
+                    list.Add(Command("\uE769", "暂停保护 1 小时", "暂时停止自动检查", () => ApplyGuardAction(feedback, 60)));
+                    list.Add(Command("\uE769", "暂停保护 15 分钟", "适合短暂切换设置", () => ApplyGuardAction(feedback, 15)));
                 }
 
-                if (HomePage.CanRunNow(_lastSnapshot))
-                    list.Add(Command("\uE72C", "立即检查并修复", "按当前规则检查一次并改回不一致的设置",
+                if (feedback.CanCheck)
+                    list.Add(Command("\uE72C", "立即检查并修复", feedback.RunHint,
                         () => { var ignored = _homePage.RunNowAsync(() => _lastSnapshot); }));
             }
 

@@ -9,6 +9,19 @@ namespace EverDefault.App.Services
     /// <summary>Shared pause/resume command logic for the window, home page, and protection page.</summary>
     public static class ProtectionCommands
     {
+        // Follow the action the user actually saw. Recomputing a toggle from
+        // the wall clock can turn a just-expired "resume" into a new hour pause.
+        internal static Task<IpcResponse> ApplyDisplayedActionAsync(IAppConnection host, HomeFeedback feedback)
+        {
+            if (host?.ServiceRunning != true || feedback?.Connected != true)
+                return Task.FromResult(IpcResponse.Fail("暂时无法连接后台。"));
+            if (feedback.Paused)
+                return host.SendAsync(IpcProtocol.CommandResumeAll);
+            if (!feedback.MonitoringEnabled)
+                return host.SendAsync(IpcProtocol.CommandSetMonitoring, true.ToString());
+            return host.SendAsync(IpcProtocol.CommandPauseAll, 60);
+        }
+
         public static async Task<IpcResponse> TogglePauseAsync(IAppConnection host, ServiceStatus status)
         {
             if (host == null)

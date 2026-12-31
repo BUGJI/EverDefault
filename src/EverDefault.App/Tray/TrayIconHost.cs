@@ -13,7 +13,33 @@ namespace EverDefault.App.Tray
         Unavailable,
         Disabled,
         Paused,
-        Active
+        Active,
+        DisabledAndPaused,
+        Idle
+    }
+
+    internal static class TrayFeedback
+    {
+        internal static TrayProtectionState State(HomeFeedback feedback)
+        {
+            if (feedback?.Connected != true) return TrayProtectionState.Unavailable;
+            if (!feedback.MonitoringEnabled)
+                return feedback.Paused ? TrayProtectionState.DisabledAndPaused : TrayProtectionState.Disabled;
+            if (feedback.Paused) return TrayProtectionState.Paused;
+            return feedback.Automatic ? TrayProtectionState.Active : TrayProtectionState.Idle;
+        }
+
+        internal static string Label(TrayProtectionState state)
+        {
+            switch (state)
+            {
+                case TrayProtectionState.Unavailable: return "等待连接后台";
+                case TrayProtectionState.DisabledAndPaused: return "取消暂停（保护仍关闭）";
+                case TrayProtectionState.Disabled: return "开启保护";
+                case TrayProtectionState.Paused: return "结束全局暂停";
+                default: return "暂停保护 1 小时";
+            }
+        }
     }
 
     /// <summary>Tray icon with balloons for blocked changes and a pause shortcut.</summary>
@@ -180,12 +206,9 @@ namespace EverDefault.App.Tray
                 _icon.Text = tooltip;
 
             _pauseItem.Enabled = state != TrayProtectionState.Unavailable;
-            _durationMenu.Enabled = state == TrayProtectionState.Active || state == TrayProtectionState.Paused;
-            _pauseItem.Text = state == TrayProtectionState.Paused
-                ? "恢复保护"
-                : state == TrayProtectionState.Disabled
-                    ? "启用保护"
-                    : "暂停保护 1 小时";
+            _durationMenu.Enabled = state == TrayProtectionState.Active ||
+                state == TrayProtectionState.Idle || state == TrayProtectionState.Paused;
+            _pauseItem.Text = TrayFeedback.Label(state);
         }
 
         public void SetDarkTheme(bool dark)

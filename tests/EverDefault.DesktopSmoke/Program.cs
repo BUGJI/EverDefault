@@ -199,11 +199,56 @@ namespace EverDefault.DesktopSmoke
 
         private static void TestOffline(Host host)
         {
-            var home = new HomePage(host);
+            int lookups = 0;
+            var home = new HomePage(host, (name, kind) => { lookups++; return null; });
             home.ApplySnapshot(new RefreshSnapshot { RulesUnavailable = true });
             Layout(home);
             Check(!((Button)home.FindName("RunNowButton")).IsEnabled &&
                 ((Button)home.FindName("ReconnectButton")).Visibility != Visibility.Visible, "rule sync failure controls");
+            var title = (TextBlock)home.FindName("StatusTitle");
+            var observed = (TextBlock)home.FindName("ObservedText");
+            Check(title.Text == "正在同步规则" && observed.Text == "—", "unknown counts during rule sync");
+            home.ApplySnapshot(new RefreshSnapshot());
+            Check(title.Text == "未连接到后台" && ((Button)home.FindName("ReconnectButton")).Visibility == Visibility.Visible,
+                "disconnection offers reconnect without claiming the service stopped");
+            // No rules payload, so this exercise never looks up local application recommendations.
+            var pending = Online();
+            pending.Rules = null;
+            pending.Status.MonitoringEnabled = false;
+            pending.Status.PauseUntilUtc = DateTime.UtcNow.AddMinutes(5);
+            home.ApplySnapshot(pending);
+            var pause = (Button)home.FindName("PauseButton");
+            Check((string)pause.Content == "取消暂停" && observed.Text == "0",
+                "disabled plus paused shows the actual action and measured count");
+            pending.Status.MonitoringEnabled = true;
+            pending.LogUnavailable = true;
+            pending.Logs.Add(new ActivityItem { Title = "example", Id = 1 });
+            home.ApplySnapshot(pending);
+            Layout(home);
+            Check((string)pause.Content == "立即恢复" && ((MenuItem)home.FindName("ResumeMenuItem")).IsEnabled,
+                "resume label agrees with the menu");
+            Check(((TextBlock)home.FindName("RecentCacheNote")).Visibility == Visibility.Visible &&
+                ((TextBlock)home.FindName("LastEventText")).Visibility == Visibility.Collapsed,
+                "cached log entries are not presented as live");
+            var manual = Online();
+            manual.Status.MonitoringEnabled = true;
+            manual.Status.RuleCount = 1;
+            manual.Rules.Add(new RuleRow(new CustomRegistryRule { Enabled = true, Mode = RuleMode.Manual }));
+            home.ApplySnapshot(manual);
+            var manage = (Button)home.FindName("ManageProtectionButton");
+            home.Measure(new Size(628, 480));
+            home.Arrange(new Rect(0, 0, 628, 480));
+            home.UpdateLayout();
+            Check(manage.Visibility == Visibility.Visible && manage.ActualWidth >= 112 &&
+                pause.Visibility == Visibility.Collapsed && ((Button)home.FindName("RunNowButton")).IsEnabled,
+                "manual rules show manage and check actions at the narrowest window width");
+            manual.NewSession = false;
+            home.ApplySnapshot(manual);
+            Check(lookups == 10, "recommendations reuse labels and unchanged rule lists");
+            manual.Status.PauseUntilUtc = DateTime.UtcNow.AddMinutes(3);
+            home.ApplySnapshot(manual);
+            Check(manage.Visibility == Visibility.Collapsed && pause.Visibility == Visibility.Visible
+                && (string)pause.Content == "立即恢复", "explicit global pause still offers resume");
             var form = new RuleEditorPanel();
             form.Configure(RuleModule.NameSpace);
             form.BeginNew();

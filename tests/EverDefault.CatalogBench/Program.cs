@@ -23,7 +23,7 @@ namespace EverDefault.CatalogBench
         private static readonly FieldInfo Reports = typeof(RuleCatalogSnapshot).GetField("_reports", Members);
         private static readonly PropertyInfo ConflictCount = typeof(RuleCatalogSnapshot).GetProperty("ConflictCount", Members);
 
-        private static void Main()
+        private static void Main(string[] args)
         {
             Console.WriteLine("# core_mvid=" + typeof(RuleBase).Module.ModuleVersionId);
             Console.WriteLine("# service_mvid=" + typeof(RuleCatalog).Module.ModuleVersionId);
@@ -31,6 +31,14 @@ namespace EverDefault.CatalogBench
             Console.WriteLine("# Retained deltas estimate live managed heap changes after full GC and include runtime noise.");
             Console.WriteLine("scenario,rules,rounds,verified_pairs,verified_conflicting_ids,verified_tail,median_rebuild_ms," +
                 "median_thread_allocated_bytes,median_retained_delta_bytes,min_retained_delta_bytes,max_retained_delta_bytes");
+            if (args.Length == 1 && args[0] == "--large")
+            {
+                // Never attempt 50 million materialized pairs on a baseline.
+                if (ConflictCount == null) throw new InvalidOperationException("Compact index required.");
+                MeasureLarge(false);
+                MeasureLarge(true);
+                return;
+            }
             Measure("custom-distinct", Inputs(Size), AllPairs);
             Measure("custom-same", Inputs(1), 0);
             Measure("custom-repeated", Inputs(Variants), RepeatedPairs);
@@ -38,12 +46,24 @@ namespace EverDefault.CatalogBench
             Measure("app-distinct", Inputs(Size, apps: true), AllPairs);
         }
 
-        private static RuleBase[] Inputs(int variants, bool separateKeys = false, bool apps = false)
+        private static void MeasureLarge(bool apps)
         {
-            var rules = new RuleBase[Size];
+            var small = Inputs(Size, apps: apps);
+            Sample(small, AllPairs, out _, out _, out _);
+            Sample(small, AllPairs, out _, out long allocated, out _);
+            if (allocated > 2 * 1024 * 1024)
+                throw new InvalidOperationException("Small run allocated too much for the large case.");
+            const int count = 10000;
+            Measure(apps ? "app-large" : "custom-large", Inputs(count, apps: apps, count: count),
+                count * (count - 1) / 2);
+        }
+
+        private static RuleBase[] Inputs(int variants, bool separateKeys = false, bool apps = false, int count = Size)
+        {
+            var rules = new RuleBase[count];
             var stamp = new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc);
             const string key = @"HKCU\Software\EverDefault.Tests\CatalogBench";
-            for (int i = 0; i < Size; i++)
+            for (int i = 0; i < count; i++)
             {
                 var suffix = i.ToString("D3", CultureInfo.InvariantCulture);
                 RuleBase rule;

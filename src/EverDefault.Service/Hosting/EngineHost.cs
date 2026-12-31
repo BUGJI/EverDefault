@@ -378,17 +378,10 @@ namespace EverDefault.Service.Hosting
         public RuleListResult GetRules()
         {
             var snapshot = _catalog.Read(out var revision);
-            return new RuleListResult
-            {
-                RulesRevision = revision,
-                StartedUtc = _startedUtc,
-                Rules = snapshot.CopyRules(),
-                Conflicts = snapshot.ConflictMessages(),
-                ConflictingRuleIds = snapshot.Conflicting.ToList()
-            };
+            return snapshot.RuleList(_startedUtc, revision);
         }
 
-        internal List<string> GetConflicts() => _catalog.Current.ConflictMessages();
+        internal List<string> GetConflicts(ConflictPageQuery page) => _catalog.ReadConflicts(page, _startedUtc);
 
         internal IpcResponse ChangeRules(RuleChange change) =>
             _ruleChanges.Apply(change, _startedUtc, SaveRules, DeleteRules,

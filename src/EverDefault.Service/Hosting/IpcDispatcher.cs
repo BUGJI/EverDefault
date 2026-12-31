@@ -85,7 +85,8 @@ namespace EverDefault.Service.Hosting
                         return IpcResponse.Ok();
 
                     case IpcProtocol.CommandGetConflicts:
-                        return IpcResponse.Ok(PipeJson.Serialize(_host.GetConflicts()));
+                        var page = PipeJson.Deserialize<ConflictPageQuery>(request.Payload);
+                        return IpcResponse.Ok(PipeJson.Serialize(_host.GetConflicts(page)));
 
                     case IpcProtocol.CommandGetSettings:
                         return IpcResponse.Ok(PipeJson.Serialize(_host.GetSettings()));

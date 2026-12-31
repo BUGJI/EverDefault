@@ -9,7 +9,7 @@ namespace EverDefault.Ipc
     internal static class PipeFraming
     {
         /// <summary>Upper bound for one message; guards against a corrupt or hostile header.</summary>
-        public const int MaxFrameLength = 16 * 1024 * 1024;
+        public const int MaxFrameLength = IpcProtocol.MaxFrameBytes;
 
         private static readonly JsonSerializerSettings Settings = new JsonSerializerSettings
         {
@@ -24,6 +24,17 @@ namespace EverDefault.Ipc
         public static T Deserialize<T>(string json)
         {
             return JsonConvert.DeserializeObject<T>(json, Settings);
+        }
+
+        // Measure the completed envelope, including JSON escaping, before writing
+        // its header. A request which cannot fit should not look like a broken pipe.
+        internal static string SerializeResponse(IpcResponse response, int maxBytes = MaxFrameLength)
+        {
+            var json = Serialize(response);
+            // Each UTF-16 code unit needs at most three UTF-8 bytes.
+            if (json.Length <= maxBytes / 3 || Encoding.UTF8.GetByteCount(json) <= maxBytes)
+                return json;
+            return Serialize(IpcResponse.Fail("后台响应过大，请缩小请求范围。查询冲突明细可使用分页。"));
         }
 
         public static void Write(Stream stream, string json)

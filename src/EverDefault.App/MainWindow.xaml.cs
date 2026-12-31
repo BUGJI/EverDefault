@@ -28,35 +28,27 @@ namespace EverDefault.App
         private readonly ProtectionPage _protectionPage;
         private readonly HomePage _homePage;
         private readonly NotificationCenter _notifications = new NotificationCenter();
-        private readonly DateTime _startedUtc = DateTime.UtcNow;
+        private readonly ShellSession _session;
         private readonly StatusPollingService _polling;
         private readonly BackupService _backup;
         private readonly UpdateService _updates;
         private readonly ToastPresenter _toasts;
         private TrayIconHost _tray;
 
-        private readonly HashSet<IAppPage> _sessionPages = new HashSet<IAppPage>();
         private bool _refreshing;
         private bool _refreshPending;
         private bool _closed;
-        private bool _settingsLoading;
-        private int _settingsVersion;
         private DateTime _lastTimeRefresh;
-        private bool _serviceRunning;
-        private bool _settingsLoaded;
-        private bool _reloadRequested;
         private bool _onboardingShown;
         private bool _openingWizard;
         private bool _suppressNav;
         private string _currentPageKey = "home";
-        private RefreshSnapshot _lastSnapshot;
-        private AppSettings _lastSettings;
-        private HomeFeedback _lastFeedback;
         private bool _guardBusy;
         private DateTime? _pauseUntilUtc;
 
         public MainWindow()
         {
+            _session = new ShellSession(DateTime.UtcNow, OpenRuleById, ShowRulesChanged);
             InitializeComponent();
             WindowSizing.Clamp(this);
             WindowPlacement.Restore(this);
@@ -102,7 +94,7 @@ namespace EverDefault.App
             IsVisibleChanged += (sender, args) =>
             {
                 if (IsVisible)
-                    ApplyToCurrentPage(_lastSnapshot);
+                    ApplyToCurrentPage();
             };
 
             NavHome.IsChecked = true;
@@ -116,7 +108,7 @@ namespace EverDefault.App
 
         public bool ServiceRunning
         {
-            get { return _serviceRunning; }
+            get { return _session.Running; }
         }
 
         /// <summary>Called once the tray host exists so pages can read and edit the close behavior.</summary>
@@ -260,7 +252,7 @@ namespace EverDefault.App
                 MaximizeButton, maximized ? "还原" : "最大化");
 
             if (WindowState != WindowState.Minimized && IsVisible)
-                ApplyToCurrentPage(_lastSnapshot);
+                ApplyToCurrentPage();
         }
 
 
@@ -338,7 +330,7 @@ namespace EverDefault.App
 
             _currentPageKey = key;
 
-            ApplyToCurrentPage(_lastSnapshot);
+            ApplyToCurrentPage();
 
             if (key == "settings")
                 _settingsPage.OnActivated();
@@ -350,8 +342,9 @@ namespace EverDefault.App
             return _pages.TryGetValue(_currentPageKey, out page) ? page as IAppPage : null;
         }
 
-        private void ApplyToCurrentPage(RefreshSnapshot snapshot)
+        private void ApplyToCurrentPage()
         {
+            var snapshot = _session.Snapshot;
             if (snapshot == null)
                 return;
 
@@ -368,7 +361,7 @@ namespace EverDefault.App
             }
 
             // A page can be hidden for the entire first poll after a service restart.
-            page.ApplySnapshot(snapshot.ForPage(snapshot.ServiceRunning && _sessionPages.Add(page)));
+            page.ApplySnapshot(_session.ForPage(page));
         }
 
         public async void Refresh()
@@ -411,18 +404,8 @@ namespace EverDefault.App
 
         private void ApplySnapshot(RefreshSnapshot snapshot)
         {
-            if (snapshot.NewSession)
-            {
-                _sessionPages.Clear();
-                _notifications.Reset();
-                _settingsLoaded = false;
-                _settingsVersion++;
-            }
-
-            _serviceRunning = snapshot.ServiceRunning;
-            snapshot.ServiceStarting = !snapshot.ServiceRunning && !snapshot.RulesUnavailable
-                                       && (DateTime.UtcNow - _startedUtc).TotalSeconds < 10;
-            _lastSnapshot = snapshot;
+            _session.Publish(snapshot, DateTime.UtcNow);
+            if (snapshot.NewSession) _notifications.Reset();
 
             ServiceBanner.Visibility = snapshot.ServiceRunning && !snapshot.LogUnavailable
                 ? Visibility.Collapsed : Visibility.Visible;
@@ -433,14 +416,14 @@ namespace EverDefault.App
             ServiceBannerButton.Visibility = snapshot.ServiceStarting || snapshot.RulesUnavailable || snapshot.ServiceRunning
                 ? Visibility.Collapsed : Visibility.Visible;
 
-            var feedback = _lastFeedback = HomeFeedback.Describe(snapshot, DateTime.UtcNow, _lastFeedback);
+            var feedback = _session.Feedback;
             SetStatus(feedback.Summary, feedback.ForegroundKey, !feedback.Connected || !feedback.MonitoringEnabled);
             StatusText.ToolTip = feedback.Detail;
             ProtectionStateChanged?.Invoke(feedback.Summary, TrayFeedback.State(feedback));
             UpdateGuardBanner(snapshot, feedback);
 
             if (IsVisible && WindowState != WindowState.Minimized)
-                ApplyToCurrentPage(snapshot);
+                ApplyToCurrentPage();
 
             if (snapshot.LogReset)
             {
@@ -448,30 +431,22 @@ namespace EverDefault.App
                 _notifications.Process(Array.Empty<ActivityItem>(), null);
             }
             if (snapshot.LogsChanged)
-                _notifications.Process(snapshot.Logs, _settingsLoaded ? _lastSettings : null);
+                _notifications.Process(snapshot.Logs, _session.Settings);
 
-            if (snapshot.ServiceRunning && !_settingsLoaded && !_settingsLoading)
-                LoadAndApplySettings();
-
-            if (snapshot.ServiceRunning && snapshot.Status != null
-                && snapshot.Status.HostMode == ServiceHostMode.Service && !_reloadRequested)
-            {
-                _reloadRequested = true;
+            if (_session.BeginSettingsRead(out var version))
+                LoadAndApplySettings(version);
+            if (_session.RequestServiceReload())
                 _ = SendAsync(IpcProtocol.CommandReloadRules);
-            }
-
-            if (_settingsLoaded && _lastSettings != null)
-                MaybeShowOnboarding(_lastSettings);
+            if (_session.Settings != null)
+                MaybeShowOnboarding(_session.Settings);
         }
 
-        private async void LoadAndApplySettings()
+        private async void LoadAndApplySettings(int version)
         {
-            _settingsLoading = true;
-            var version = _settingsVersion;
             try
             {
                 var response = await SendAsync(IpcProtocol.CommandGetSettings);
-                if (_closed || !_serviceRunning || version != _settingsVersion || response?.Success != true)
+                if (_closed || !_session.CanApplySettings(version) || response?.Success != true)
                     return;
                 var settings = PipeJson.Deserialize<AppSettings>(response.Payload);
                 if (settings != null)
@@ -483,7 +458,7 @@ namespace EverDefault.App
             }
             finally
             {
-                _settingsLoading = false;
+                _session.EndSettingsRead(version);
             }
         }
 
@@ -492,9 +467,7 @@ namespace EverDefault.App
             if (_closed || settings == null)
                 return;
 
-            _settingsVersion++;
-            _settingsLoaded = true;
-            _lastSettings = settings;
+            _session.SettingsApplied(settings);
 
             try
             {
@@ -548,7 +521,7 @@ namespace EverDefault.App
                 return;
             }
 
-            if (!_serviceRunning || !IsVisible)
+            if (!ServiceRunning || !IsVisible)
                 return;
 
             _onboardingShown = true;
@@ -557,7 +530,7 @@ namespace EverDefault.App
 
         public async void ShowOnboarding()
         {
-            if (!_serviceRunning)
+            if (!ServiceRunning)
             {
                 ShowInfo("请先启动后台保护，再运行首次设置向导。");
                 return;
@@ -573,11 +546,11 @@ namespace EverDefault.App
                     return;
                 }
 
-                var version = _settingsVersion;
+                var version = _session.SettingsVersion;
                 var response = await SendAsync(IpcProtocol.CommandGetSettings);
                 var settings = response?.Success == true ? PipeJson.Deserialize<AppSettings>(response.Payload) : null;
                 if (_closed) return;
-                if (!_serviceRunning || version != _settingsVersion || settings == null)
+                if (!_session.CanApplySettings(version) || settings == null)
                 {
                     ShowWarning("暂时无法确认当前设置，请稍后重试。");
                     return;
@@ -597,9 +570,9 @@ namespace EverDefault.App
 
         private void ShowWizard(AppSettings settings)
         {
-            var existing = _lastSnapshot == null || _lastSnapshot.Rules == null
+            var existing = _session.Snapshot == null || _session.Snapshot.Rules == null
                 ? new List<RuleBase>()
-                : _lastSnapshot.Rules.Select(r => r.Rule).ToList();
+                : _session.Snapshot.Rules.Select(r => r.Rule).ToList();
 
             var draft = PipeJson.Deserialize<AppSettings>(PipeJson.Serialize(settings));
             var window = new FirstRunWindow(this, draft, existing) { Owner = this };
@@ -634,13 +607,10 @@ namespace EverDefault.App
                 return;
             }
 
-            var row = _lastSnapshot == null || _lastSnapshot.Rules == null
-                ? null
-                : _lastSnapshot.Rules.FirstOrDefault(r => r.Rule.Id == ruleId.Value);
+            var row = RuleDraft.FindRow(_session.Snapshot?.Rules, ruleId);
             if (row == null)
             {
-                Navigate("activity");
-                _activityPage.Highlight(ruleId);
+                ShowActivityForRule(ruleId);
                 return;
             }
 
@@ -649,7 +619,7 @@ namespace EverDefault.App
             {
                 Owner = this,
                 ExistingStillCurrent = () => RuleDraft.StillCurrent(original,
-                    RuleDraft.FindRow(_lastSnapshot?.Rules, original.Id)?.Rule, _serviceRunning)
+                    RuleDraft.FindRow(_session.Snapshot?.Rules, original.Id)?.Rule, ServiceRunning)
             };
             if (window.ShowDialog() != true || window.Rules == null || window.Rules.Count == 0)
                 return;
@@ -657,21 +627,20 @@ namespace EverDefault.App
             _ = SaveRulesAsync(window.Rules, original);
         }
 
-        public void TogglePause() => ApplyGuardAction(_lastFeedback);
+        public void TogglePause() => ApplyGuardAction(_session.GuardVersion);
 
-        public void PauseFor(int minutes) => ApplyGuardAction(_lastFeedback, minutes);
+        public void PauseFor(int minutes) => ApplyGuardAction(_session.GuardVersion, minutes);
 
-        private async void ApplyGuardAction(HomeFeedback displayed, int? minutes = null)
+        private async void ApplyGuardAction(int version, int? minutes = null)
         {
-            if (_guardBusy || displayed?.Connected != true || _lastFeedback?.Connected != true) return;
-            // A palette can stay open across a poll. Never convert its old
-            // action into the opposite command when the visible state changes.
-            if (displayed.Paused != _lastFeedback.Paused ||
-                displayed.MonitoringEnabled != _lastFeedback.MonitoringEnabled)
+            if (_closed || _guardBusy) return;
+            var displayed = _session.Feedback;
+            if (version != _session.GuardVersion)
             {
                 ShowInfo("保护状态已更新，请确认当前状态后再操作。");
                 return;
             }
+            if (displayed?.Connected != true) return;
 
             _guardBusy = true;
             GuardBannerButton.IsEnabled = false;
@@ -781,8 +750,8 @@ namespace EverDefault.App
 
         private void OnGuardBannerAction(object sender, RoutedEventArgs e)
         {
-            if (_lastFeedback?.Connected == true && (_lastFeedback.Paused || !_lastFeedback.MonitoringEnabled))
-                ApplyGuardAction(_lastFeedback);
+            if (_session.Feedback?.Connected == true && (_session.Feedback.Paused || !_session.Feedback.MonitoringEnabled))
+                ApplyGuardAction(_session.GuardVersion);
         }
 
         private void OnOpenPalette(object sender, RoutedEventArgs e)
@@ -802,27 +771,29 @@ namespace EverDefault.App
                 Palette.Open(BuildPaletteCommands());
         }
 
-        private List<PaletteCommand> BuildPaletteCommands()
+        private IEnumerable<PaletteCommand> BuildPaletteCommands()
         {
             var list = new List<PaletteCommand>();
 
-            var feedback = _lastFeedback;
+            var feedback = _session.Feedback;
+            var guard = _session.GuardVersion;
+            var rules = _session.RulesVersion;
             if (feedback?.Connected == true)
             {
                 if (!feedback.MonitoringEnabled || feedback.Paused)
                 {
                     list.Add(Command("\uE768", feedback.PauseLabel, feedback.PauseHint,
-                        () => ApplyGuardAction(feedback)));
+                        () => ApplyGuardAction(guard)));
                 }
                 else
                 {
-                    list.Add(Command("\uE769", "暂停保护 1 小时", "暂时停止自动检查", () => ApplyGuardAction(feedback, 60)));
-                    list.Add(Command("\uE769", "暂停保护 15 分钟", "适合短暂切换设置", () => ApplyGuardAction(feedback, 15)));
+                    list.Add(Command("\uE769", "暂停保护 1 小时", "暂时停止自动检查", () => ApplyGuardAction(guard, 60)));
+                    list.Add(Command("\uE769", "暂停保护 15 分钟", "适合短暂切换设置", () => ApplyGuardAction(guard, 15)));
                 }
 
                 if (feedback.CanCheck)
                     list.Add(Command("\uE72C", "立即检查并修复", feedback.RunHint,
-                        () => { var ignored = _homePage.RunNowAsync(() => _lastSnapshot); }));
+                        () => RunFromPalette(guard, rules)));
             }
 
             list.Add(Command("\uE72C", "刷新状态", "重新读取后台保护状态 (F5)", Refresh));
@@ -837,33 +808,30 @@ namespace EverDefault.App
             list.Add(Command("\uE713", "设置", "页面", () => Navigate("settings")));
             list.Add(Command("\uE946", "关于", "页面", () => Navigate("about")));
 
-            if (_lastSettings != null && _lastSettings.AdvancedMode)
+            if (_session.Settings?.AdvancedMode == true)
             {
                 list.Add(Command("\uE8B7", "规则：默认应用", "高级规则", () => Navigate("rule:DefaultApp")));
                 list.Add(Command("\uE8F4", "规则：此电脑", "高级规则", () => Navigate("rule:NameSpace")));
                 list.Add(Command("\uE713", "规则：自定义注册表", "高级规则", () => Navigate("rule:CustomRegistry")));
             }
 
-            if (_lastSnapshot != null && _lastSnapshot.Rules != null)
+            return list.Concat(_session.RuleCommands());
+        }
+
+        private void RunFromPalette(int guard, int rules)
+        {
+            if (_closed) return;
+            if (guard != _session.GuardVersion || rules != _session.RulesVersion)
             {
-                foreach (var row in _lastSnapshot.Rules)
-                {
-                    var rule = row == null ? null : row.Rule;
-                    if (rule == null)
-                        continue;
-
-                    var id = rule.Id;
-                    var glyph = rule.Module == RuleModule.DefaultApp ? "\uE8B7"
-                        : rule.Module == RuleModule.NameSpace ? "\uE8F4" : "\uE713";
-                    list.Add(Command(
-                        glyph,
-                        string.IsNullOrWhiteSpace(rule.Name) ? "(未命名规则)" : rule.Name,
-                        "保护规则 · " + row.Module + (rule.Enabled ? string.Empty : " · 已停用"),
-                        () => OpenRuleById(id)));
-                }
+                ShowRulesChanged();
+                return;
             }
+            _ = _homePage.RunNowAsync(() => _session.Snapshot);
+        }
 
-            return list;
+        private void ShowRulesChanged()
+        {
+            if (!_closed) ShowInfo("保护状态或规则已变化，请重新打开命令面板核对。");
         }
 
         private static PaletteCommand Command(string glyph, string title, string subtitle, Action invoke)

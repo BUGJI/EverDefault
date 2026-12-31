@@ -113,7 +113,7 @@ namespace EverDefault.Service.Hosting
                         return IpcResponse.Ok();
 
                     case IpcProtocol.CommandGetConflicts:
-                        return IpcResponse.Ok(PipeJson.Serialize(_host.GetRules().Conflicts));
+                        return IpcResponse.Ok(PipeJson.Serialize(_host.GetConflicts()));
 
                     case IpcProtocol.CommandGetSettings:
                         return IpcResponse.Ok(PipeJson.Serialize(_host.GetSettings()));

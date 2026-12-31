@@ -3,6 +3,7 @@
     <Project Path="poc/EverDefault.Poc.UserChoice/EverDefault.Poc.UserChoice.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/EverDefault.ServiceBench/EverDefault.ServiceBench.csproj" />
     <Project Path="tests/EverDefault.Tests/EverDefault.Tests.csproj" />
   </Folder>
   <Folder Name="/src/">

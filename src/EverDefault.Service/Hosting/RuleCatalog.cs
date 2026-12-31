@@ -195,16 +195,24 @@ namespace EverDefault.Service.Hosting
 
         public RuleCatalogSnapshot Rebuild(IEnumerable<RuleBase> rules)
         {
-            var snapshot = RuleCatalogSnapshot.Build(rules, _detector);
+            var snapshot = Prepare(rules);
+            Publish(snapshot);
+            return snapshot;
+        }
+
+        internal RuleCatalogSnapshot Prepare(IEnumerable<RuleBase> rules) =>
+            RuleCatalogSnapshot.Build(rules, _detector);
+
+        internal void Publish(RuleCatalogSnapshot snapshot, Action publishScope = null)
+        {
             lock (_sync)
             {
-                // Publish both values together. A slow or failed rebuild must never
-                // label the previous list with the next version.
+                // Only swap prepared references here. A dispatch that observes the new
+                // handlers must also observe the new snapshot at its final validity check.
+                publishScope?.Invoke();
                 _snapshot = snapshot;
                 _revision = _revision == int.MaxValue ? 1 : _revision + 1;
             }
-
-            return snapshot;
         }
 
         public bool IsRunnable(

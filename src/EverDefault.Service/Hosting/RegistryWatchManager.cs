@@ -40,6 +40,7 @@ namespace EverDefault.Service.Hosting
         private readonly WatcherFactory _factory;
         private WatchDispatch _dispatch;
         private long _generation;
+        private DateTime? _lastAssociationSignalUtc;
         private bool _disposed;
 
         public RegistryWatchManager(
@@ -68,16 +69,40 @@ namespace EverDefault.Service.Hosting
             }
         }
 
+        internal DateTime? LastAssociationSignalUtc
+        {
+            get { lock (_sync) return _lastAssociationSignalUtc; }
+        }
+
+        // Never attribute a change on a shared ancestor to the requested target.
+        // Do not publish paths, values or account identifiers in the status response.
+        private void NoteAssociationSignal(long generation)
+        {
+            lock (_sync)
+            {
+                if (generation == Interlocked.Read(ref _generation))
+                    _lastAssociationSignalUtc = DateTime.UtcNow;
+            }
+        }
+
         /// <summary>
-        /// Effective watch targets from the most recent rebuild, including failures and
-        /// ancestor fallbacks. Consumers can use this to distinguish exact watches.
+        /// Snapshot of this generation's targets, including failures and ancestor
+        /// fallbacks. Stopping the manager clears the current snapshot.
         /// </summary>
         public IReadOnlyList<WatchDiagnostic> Diagnostics
         {
             get
             {
                 lock (_sync)
-                    return _diagnostics.ToList().AsReadOnly();
+                    return _diagnostics.ConvertAll(item => new WatchDiagnostic
+                    {
+                        RequestedPath = item.RequestedPath,
+                        EffectivePath = item.EffectivePath,
+                        Mode = item.Mode,
+                        Reason = item.Reason,
+                        FailureKind = item.FailureKind,
+                        Win32Error = item.Win32Error
+                    }).AsReadOnly();
             }
         }
 
@@ -85,17 +110,14 @@ namespace EverDefault.Service.Hosting
         {
             lock (_lifecycleSync)
             {
-                Interlocked.Increment(ref _generation);
+                if (_disposed) return;
+                var generation = Interlocked.Increment(ref _generation);
                 var old = DetachRegistrations();
                 DisposeRegistrations(old);
 
-                lock (_sync)
-                    _diagnostics.Clear();
-
-                if (_disposed)
-                    return;
-
-                var generation = Interlocked.Read(ref _generation);
+                // A trace subscriber can synchronously stop or rebuild the manager.
+                // Do not replace a newer generation after returning from a callback.
+                if (Interlocked.Read(ref _generation) != generation) return;
                 var dispatch = new WatchDispatch((rule, handler) =>
                 {
                     if (Interlocked.Read(ref _generation) == generation)
@@ -104,6 +126,7 @@ namespace EverDefault.Service.Hosting
                 _dispatch = dispatch;
                 foreach (var plan in plans ?? new List<WatchPlan>())
                 {
+                    if (Interlocked.Read(ref _generation) != generation) break;
                     if (plan != null && plan.Rule != null && plan.Target != null)
                         StartWatcher(plan, generation, dispatch);
                 }
@@ -128,6 +151,8 @@ namespace EverDefault.Service.Hosting
             {
                 var copy = _registrations.ToList();
                 _registrations.Clear();
+                _lastAssociationSignalUtc = null;
+                _diagnostics.Clear();
                 return copy;
             }
         }
@@ -135,15 +160,15 @@ namespace EverDefault.Service.Hosting
         private void DisposeRegistrations(List<Registration> registrations)
         {
             foreach (var registration in registrations)
+                DisposeRegistration(registration);
+        }
+
+        private void DisposeRegistration(Registration registration)
+        {
+            try { registration.Watcher.Dispose(); }
+            catch (Exception ex)
             {
-                try
-                {
-                    registration.Watcher.Dispose();
-                }
-                catch (Exception ex)
-                {
-                    Raise("watcher teardown for '" + registration.RequestedPath + "': " + ex.Message);
-                }
+                Raise("watcher teardown for '" + registration.RequestedPath + "': " + ex.Message);
             }
         }
 
@@ -156,7 +181,7 @@ namespace EverDefault.Service.Hosting
             }
             catch (Exception ex)
             {
-                RecordFailure(plan.Target.KeyPath, null, "invalid-watch-path", 0, ex.Message);
+                RecordFailure(plan.Target.KeyPath, null, "invalid-watch-path", 0, ex.Message, generation);
                 return;
             }
 
@@ -169,6 +194,7 @@ namespace EverDefault.Service.Hosting
             // failure may fall back; access denied and other errors are registration failures.
             while (watcher == null)
             {
+                if (Interlocked.Read(ref _generation) != generation) return;
                 try
                 {
                     watcher = _factory(path.Hive, subKey);
@@ -184,7 +210,8 @@ namespace EverDefault.Service.Hosting
                             string.IsNullOrEmpty(subKey) ? null : FullPath(path.Hive, subKey),
                             ex.Kind.ToString(),
                             ex.Win32Error,
-                            ex.Message);
+                            ex.Message,
+                            generation);
                         return;
                     }
 
@@ -196,7 +223,8 @@ namespace EverDefault.Service.Hosting
                             null,
                             ex.Kind.ToString(),
                             ex.Win32Error,
-                            "no existing ancestor: " + ex.Message);
+                            "no existing ancestor: " + ex.Message,
+                            generation);
                         return;
                     }
 
@@ -209,7 +237,8 @@ namespace EverDefault.Service.Hosting
                         string.IsNullOrEmpty(subKey) ? null : FullPath(path.Hive, subKey),
                         RegistryWatchFailureKind.Other.ToString(),
                         0,
-                        ex.Message);
+                        ex.Message,
+                        generation);
                     return;
                 }
             }
@@ -234,24 +263,27 @@ namespace EverDefault.Service.Hosting
             try
             {
                 var signal = dispatch.For(plan.Rule, plan.Handler);
-                watcher.Changed += (sender, args) => signal();
+                bool exactAssociation = exact && plan.Rule is DefaultAppRule;
+                watcher.Changed += (sender, args) =>
+                {
+                    if (exactAssociation) NoteAssociationSignal(generation);
+                    signal();
+                };
                 watcher.Error += (sender, args) => OnWatcherError(registration, args?.Error, generation);
                 watcher.Start();
             }
             catch (Exception ex)
             {
-                try
-                {
-                    watcher.Dispose();
-                }
-                catch (Exception)
-                {
-                }
-
-                RecordFailure(plan.Target.KeyPath, effectivePath, "start-failed", 0, ex.Message);
+                DisposeRegistration(registration);
+                RecordFailure(plan.Target.KeyPath, effectivePath, "start-failed", 0, ex.Message, generation);
                 return;
             }
 
+            if (Interlocked.Read(ref _generation) != generation)
+            {
+                DisposeRegistration(registration);
+                return;
+            }
             lock (_sync)
             {
                 _registrations.Add(registration);
@@ -282,7 +314,7 @@ namespace EverDefault.Service.Hosting
             string failureKind,
             int win32Error,
             string reason,
-            long? generation = null)
+            long generation)
         {
             var diagnostic = new WatchDiagnostic
             {
@@ -296,7 +328,7 @@ namespace EverDefault.Service.Hosting
 
             lock (_sync)
             {
-                if (generation.HasValue && Interlocked.Read(ref _generation) != generation.Value)
+                if (Interlocked.Read(ref _generation) != generation)
                     return;
                 _diagnostics.Add(diagnostic);
             }
@@ -308,9 +340,11 @@ namespace EverDefault.Service.Hosting
 
         private void Raise(string message)
         {
-            var handler = _trace;
-            if (handler != null)
-                handler(message);
+            try { _trace?.Invoke(message); }
+            catch (Exception ex) when (!(ex is OutOfMemoryException))
+            {
+                // Diagnostic observers must not interrupt registration or teardown.
+            }
         }
 
         private static string FullPath(RegistryHiveRoot root, string subKey)

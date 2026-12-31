@@ -94,6 +94,12 @@ namespace EverDefault.Service.Modules
             if (scope == null)
                 return RuleRunOutcome.Failed("用户范围未就绪");
 
+            // A log-only rule must never open a writable user hive or enter restore logic.
+            if (app.Action == RuleAction.LogOnly)
+                return DefaultAppObservation.Check(_ctx, scope, app, origin);
+            if (app.Action != RuleAction.Restore)
+                return RuleRunOutcome.Failed("此操作不适用于默认应用规则。");
+
             var coverage = new RuleRunCoverage();
             var sids = scope.Sids ?? new List<string>();
             foreach (var sid in sids)

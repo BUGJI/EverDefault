@@ -20,6 +20,7 @@ namespace EverDefault.Service.Hosting
         internal const int MinimumInterval = 160;
         internal const int MaximumWait = 240;
         internal const int FixedDelay = 500;
+        internal const int ObservationMilliseconds = 80;
         private static readonly Stopwatch Clock = Stopwatch.StartNew();
         private readonly object _sync = new object();
         private readonly Dictionary<Key, Group> _groups = new Dictionary<Key, Group>();
@@ -56,7 +57,12 @@ namespace EverDefault.Service.Hosting
 
         private Group CreateGroup(Key key)
         {
-            var group = new Group();
+            var group = new Group
+            {
+                // Log-only association checks never request a writable user hive.
+                FixedWindow = key.Rule is DefaultAppRule && key.Rule.Action == RuleAction.LogOnly
+                    ? ObservationMilliseconds : FixedDelay
+            };
             // Only ordinary single-value checks have a measured short settling time.
             // Multi-step shell changes and destructive actions keep the original window.
             if (key.Rule is CustomRegistryRule custom)
@@ -90,7 +96,7 @@ namespace EverDefault.Service.Hosting
                     existing.Due = Math.Min(existing.Limit, Math.Max(existing.Due, now + QuietPeriod));
                     return;
                 }
-                var due = group.Adaptive ? Math.Max(now + InitialDelay, group.NextAllowed) : now + FixedDelay;
+                var due = group.Adaptive ? Math.Max(now + InitialDelay, group.NextAllowed) : now + group.FixedWindow;
                 window = group.Pending = new Window(due, group.Adaptive ? now + MaximumWait : due);
                 delay = (int)(due - now);
             }
@@ -243,6 +249,7 @@ namespace EverDefault.Service.Hosting
         private sealed class Group
         {
             internal bool Adaptive;
+            internal int FixedWindow;
             internal Action Signal;
             internal Window Pending;
             internal Window Deferred;

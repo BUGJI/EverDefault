@@ -13,25 +13,23 @@ namespace EverDefault.App.Services
     {
         public static List<string> NormalizeExtensions(IEnumerable<string> values)
         {
-            var result = new List<string>();
-            foreach (var raw in values ?? Enumerable.Empty<string>())
-            {
-                var ext = DefaultAppRule.NormalizeExtension(raw);
-                if (ext != null && !result.Contains(ext, StringComparer.OrdinalIgnoreCase))
-                    result.Add(ext);
-            }
-
-            return result;
+            return NormalizeTargets(values, false);
         }
 
         public static List<string> NormalizeProtocols(IEnumerable<string> values)
         {
+            return NormalizeTargets(values, true);
+        }
+
+        private static List<string> NormalizeTargets(IEnumerable<string> values, bool protocol)
+        {
             var result = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var raw in values ?? Enumerable.Empty<string>())
             {
-                var protocol = DefaultAppRule.NormalizeProtocol(raw);
-                if (protocol != null && !result.Contains(protocol, StringComparer.OrdinalIgnoreCase))
-                    result.Add(protocol);
+                var target = protocol ? DefaultAppRule.NormalizeProtocol(raw) : DefaultAppRule.NormalizeExtension(raw);
+                if (target != null && seen.Add(target))
+                    result.Add(target);
             }
 
             return result;

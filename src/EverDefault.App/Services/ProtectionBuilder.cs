@@ -97,7 +97,6 @@ namespace EverDefault.App
                 .ToList();
 
             var appGroups = new Dictionary<string, ProtectionItem>(StringComparer.OrdinalIgnoreCase);
-            var appOrder = new List<string>();
 
             foreach (var rule in all.OfType<DefaultAppRule>())
             {
@@ -115,7 +114,6 @@ namespace EverDefault.App
                         AppPath = rule.AppPath
                     };
                     appGroups[key] = item;
-                    appOrder.Add(key);
                     list.Add(item);
                 }
 
@@ -292,23 +290,31 @@ namespace EverDefault.App
 
         private static void ApplyDefaultAppDetails(ProtectionItem item)
         {
-            var extensions = new List<string>();
-            var protocols = new List<string>();
+            // Membership is independent of display order. Only the first five
+            // distinct extensions are shown, even for a very large application.
+            var extensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var preview = new List<string>();
+            var protocols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-            foreach (var rule in item.Rules.OfType<DefaultAppRule>())
+            foreach (DefaultAppRule rule in item.Rules)
             {
-                foreach (var raw in rule.Extensions ?? new List<string>())
+                if (rule.Extensions != null)
                 {
-                    var ext = DefaultAppRule.NormalizeExtension(raw);
-                    if (ext != null && !extensions.Contains(ext, StringComparer.OrdinalIgnoreCase))
-                        extensions.Add(ext);
+                    foreach (var raw in rule.Extensions)
+                    {
+                        var ext = DefaultAppRule.NormalizeExtension(raw);
+                        if (ext != null && extensions.Add(ext) && preview.Count < 5)
+                            preview.Add(ext);
+                    }
                 }
 
-                foreach (var raw in rule.Protocols ?? new List<string>())
+                if (rule.Protocols != null)
                 {
-                    var protocol = DefaultAppRule.NormalizeProtocol(raw);
-                    if (protocol != null && !protocols.Contains(protocol, StringComparer.OrdinalIgnoreCase))
-                        protocols.Add(protocol);
+                    foreach (var raw in rule.Protocols)
+                    {
+                        var protocol = DefaultAppRule.NormalizeProtocol(raw);
+                        if (protocol != null) protocols.Add(protocol);
+                    }
                 }
 
                 if (string.IsNullOrWhiteSpace(item.AppPath))
@@ -322,9 +328,8 @@ namespace EverDefault.App
             if (protocols.Count > 0)
                 parts.Add(ProtocolLabel(protocols));
             if (extensions.Count > 0)
-                parts.Add(extensions.Count <= 5
-                    ? string.Join("、", extensions)
-                    : string.Join("、", extensions.Take(5)) + " 等 " + extensions.Count + " 项");
+                parts.Add(string.Join("、", preview) +
+                    (extensions.Count > preview.Count ? " 等 " + extensions.Count + " 项" : string.Empty));
 
             item.Subtitle = parts.Count == 0 ? "未指定保护范围" : "打开 " + string.Join(" 和 ", parts);
         }
@@ -399,18 +404,17 @@ namespace EverDefault.App
             return value + " · " + mode;
         }
 
-        private static string ProtocolLabel(IList<string> protocols)
+        private static string ProtocolLabel(HashSet<string> protocols)
         {
             if (protocols.Count == 0)
                 return string.Empty;
 
-            var set = new HashSet<string>(protocols, StringComparer.OrdinalIgnoreCase);
-            if (set.Contains("http") && set.Contains("https"))
+            if (protocols.Contains("http") && protocols.Contains("https"))
                 return "网页链接";
-            if (set.Contains("mailto"))
+            if (protocols.Contains("mailto"))
                 return "邮件链接";
 
-            return protocols.Count == 1 ? protocols[0] + " 链接" : protocols.Count + " 个链接类型";
+            return protocols.Count == 1 ? protocols.First() + " 链接" : protocols.Count + " 个链接类型";
         }
 
         private static string FriendlyTitle(string title)

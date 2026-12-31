@@ -1,5 +1,4 @@
 using System.Collections.Generic;
-using System.Linq;
 using EverDefault.Core.Model;
 
 namespace EverDefault.App
@@ -37,29 +36,21 @@ namespace EverDefault.App
         public static string ForDefaultApp(
             IList<string> extensions, string progId, string appName, IList<string> protocols)
         {
-            var exts = Clean(extensions, true);
-            var protos = Clean(protocols, true);
+            var count = CountDistinct(extensions, true, out var firstExt)
+                        + CountDistinct(protocols, true, out var firstProtocol);
             var prog = Trim(progId);
             var app = Trim(appName);
 
-            var label = BuildTargetLabel(exts, protos);
+            var label = firstExt ?? firstProtocol;
             if (label == null)
                 return prog == null ? "默认应用规则" : "锁定默认程序 " + prog;
+            if (count > 1)
+                label += " 等 " + count + " 项";
 
             if (app != null)
                 return label + " → " + app;
 
             return prog == null ? label + " 默认程序" : label + " → " + prog;
-        }
-
-        private static string BuildTargetLabel(List<string> extensions, List<string> protocols)
-        {
-            var all = new List<string>(extensions);
-            all.AddRange(protocols);
-            if (all.Count == 0)
-                return null;
-
-            return all.Count == 1 ? all[0] : all[0] + " 等 " + all.Count + " 项";
         }
 
         public static string ForNameSpace(string matchPattern)
@@ -70,14 +61,14 @@ namespace EverDefault.App
 
         public static string ForCustom(IList<string> keyPatterns, string valueName)
         {
-            var keys = Clean(keyPatterns, false);
-            if (keys.Count == 0)
+            var count = CountDistinct(keyPatterns, false, out var first);
+            if (count == 0)
                 return "自定义注册表规则";
 
             var value = string.IsNullOrEmpty(valueName) ? "(默认)" : valueName.Trim();
-            var name = Leaf(keys[0]) + "\\" + value;
-            if (keys.Count > 1)
-                name += " 等 " + keys.Count + " 项";
+            var name = Leaf(first) + "\\" + value;
+            if (count > 1)
+                name += " 等 " + count + " 项";
 
             return Clip(name, 48);
         }
@@ -97,12 +88,15 @@ namespace EverDefault.App
             return slash < 0 ? text : text.Substring(slash + 1);
         }
 
-        private static List<string> Clean(IList<string> values, bool lowerCase)
+        // Names only use the first target and a count. Keep extension and protocol
+        // namespaces separate, and retain ordinal case sensitivity for custom keys.
+        private static int CountDistinct(IList<string> values, bool lowerCase, out string first)
         {
-            var result = new List<string>();
+            first = null;
             if (values == null)
-                return result;
+                return 0;
 
+            HashSet<string> others = null;
             foreach (var value in values)
             {
                 if (string.IsNullOrWhiteSpace(value))
@@ -112,11 +106,16 @@ namespace EverDefault.App
                 if (lowerCase)
                     text = text.ToLowerInvariant();
 
-                if (!result.Contains(text))
-                    result.Add(text);
+                if (first == null)
+                    first = text;
+                else if (text != first)
+                {
+                    if (others == null) others = new HashSet<string>();
+                    others.Add(text);
+                }
             }
 
-            return result;
+            return first == null ? 0 : 1 + (others?.Count ?? 0);
         }
 
         private static string Trim(string value)

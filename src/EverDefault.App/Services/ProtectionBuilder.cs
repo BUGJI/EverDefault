@@ -80,6 +80,23 @@ namespace EverDefault.App
 
         public List<RuleBase> Rules { get; } = new List<RuleBase>();
 
+        public string EditLabel => Rules.Count > 1 ? "选择规则" : "编辑";
+        public string DeleteLabel => Rules.Count > 1 ? "删除全部 " + Rules.Count + " 条规则" : "删除保护";
+        public string ToggleHint => Rules.Count > 1 ? "启用或停用这组的全部 " + Rules.Count + " 条规则" : "启用或停用这项保护";
+
+        internal RuleBase DirectEditTarget => Rules.Count == 1 ? Rules[0] : null;
+        internal List<RuleRow> EditChoices() => Rules.ConvertAll(rule => new RuleRow(rule));
+
+        internal string DeletePrompt()
+        {
+            var prompt = Rules.Count > 1
+                ? "删除「" + Title + "」下的全部 " + Rules.Count + " 条规则？"
+                : "删除保护「" + Title + "」？";
+            if (!string.IsNullOrWhiteSpace(AppPath)) prompt += "\n" + AppPath;
+            if (Module == RuleModule.DefaultApp) prompt += "\n" + Subtitle;
+            return prompt + "\n删除后将停止对这些目标的保护。";
+        }
+
         public List<Guid> RuleIds
         {
             get { return Rules.Select(r => r.Id).ToList(); }
@@ -90,6 +107,15 @@ namespace EverDefault.App
     public static class ProtectionBuilder
     {
         public static List<ProtectionItem> BuildItems(IEnumerable<RuleBase> rules)
+        {
+            var list = GroupItems(rules);
+            foreach (var item in list)
+                if (!string.IsNullOrWhiteSpace(item.AppPath))
+                    item.IconSource = AppIcons.Load(item.AppPath);
+            return list;
+        }
+
+        internal static List<ProtectionItem> GroupItems(IEnumerable<RuleBase> rules)
         {
             var list = new List<ProtectionItem>();
             var all = (rules ?? Enumerable.Empty<RuleBase>())
@@ -106,12 +132,13 @@ namespace EverDefault.App
                 {
                     item = new ProtectionItem
                     {
-                        Title = FriendlyTitle(Blank(rule.AppName) ?? Blank(rule.ProgId) ?? key),
+                        Title = FriendlyTitle(Blank(rule.AppName) ?? Blank(rule.ProgId) ??
+                            Blank(rule.ProtocolProgId) ?? Blank(rule.Name)),
                         ModuleText = "默认应用",
                         Glyph = "\uE8B7",
                         Module = RuleModule.DefaultApp,
                         PrimaryId = rule.Id,
-                        AppPath = rule.AppPath
+                        AppPath = Blank(rule.AppPath)
                     };
                     appGroups[key] = item;
                     list.Add(item);
@@ -121,12 +148,9 @@ namespace EverDefault.App
             }
 
             foreach (var item in appGroups.Values)
-                ApplyDefaultAppDetails(item);
-
-            foreach (var item in appGroups.Values)
             {
-                if (!string.IsNullOrWhiteSpace(item.AppPath))
-                    item.IconSource = AppIcons.Load(item.AppPath);
+                ApplyDefaultAppDetails(item);
+                if (item.Rules.Count > 1) item.ModuleText += " · " + item.Rules.Count + " 条规则";
             }
 
             foreach (var rule in all.Where(r => r.Module == RuleModule.NameSpace))
@@ -316,9 +340,6 @@ namespace EverDefault.App
                         if (protocol != null) protocols.Add(protocol);
                     }
                 }
-
-                if (string.IsNullOrWhiteSpace(item.AppPath))
-                    item.AppPath = rule.AppPath;
             }
 
             if (string.IsNullOrWhiteSpace(item.Title) || item.Title == "默认应用")
@@ -344,15 +365,16 @@ namespace EverDefault.App
             if (item == null)
                 return;
 
-            bool enabled = false;
+            int enabled = 0;
             var latest = DateTime.MinValue;
             foreach (var rule in item.Rules)
             {
-                enabled |= rule.Enabled;
+                if (!rule.Enabled) continue;
+                enabled++;
                 if (rule.PausedUntilUtc > latest) latest = rule.PausedUntilUtc.Value;
             }
-            item.Enabled = enabled;
-            item.Paused = enabled && latest > now;
+            item.Enabled = enabled > 0;
+            item.Paused = item.Enabled && latest > now;
 
             if (!item.Enabled)
             {
@@ -362,8 +384,12 @@ namespace EverDefault.App
             else if (item.Paused)
             {
                 var until = latest.ToLocalTime().ToString("HH:mm");
-                item.StatusText = "已暂停，将在 " + until + " 恢复";
-                item.StatusShort = "已暂停至 " + until;
+                item.StatusText = enabled > 1 ? "有规则已暂停，最晚将在 " + until + " 恢复" : "已暂停，将在 " + until + " 恢复";
+                item.StatusShort = (enabled > 1 ? "最晚恢复 " : "已暂停至 ") + until;
+            }
+            else if (enabled < item.Rules.Count)
+            {
+                item.StatusText = item.StatusShort = "已启用 " + enabled + " / " + item.Rules.Count;
             }
             else
             {
@@ -375,11 +401,14 @@ namespace EverDefault.App
         private static string AppKey(DefaultAppRule rule)
         {
             var app = Blank(rule.AppName);
-            if (app != null)
-                return app;
-
+            var path = Blank(rule.AppPath);
+            // Group actions affect every member. A display name alone must never
+            // join different installations, or collide with a fallback ProgID.
+            if (path != null) return "P" + path.Length + ":" + path + app;
+            if (app != null) return "N" + app;
             var progId = Blank(rule.ProgId) ?? Blank(rule.ProtocolProgId);
-            return progId ?? "默认应用";
+            // Rules with only a per-extension map have no shared app identity.
+            return progId != null ? "H" + progId : "R" + rule.Id.ToString("N");
         }
 
         private static string DescribeNameSpace(NameSpaceRule rule)

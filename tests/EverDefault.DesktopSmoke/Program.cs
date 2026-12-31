@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using EverDefault.App;
 using EverDefault.Core.Model;
 using EverDefault.Ipc;
@@ -228,6 +229,41 @@ namespace EverDefault.DesktopSmoke
                 "a fresh snapshot replaces the row without changing the old snapshot or draft");
             Check(items.Items.Count == 1 && (items.SelectedItem as ProtectionItem)?.Title == "renamed"
                 && ((Button)protection.FindName("ResumeAllButton")).IsEnabled, "protection refresh follows rule ID");
+
+            var grouped = Online();
+            foreach (var file in new[] { ".one", ".two" })
+                grouped.Rules.Add(new RuleRow(new DefaultAppRule
+                {
+                    Name = "Sample " + file, AppName = "Reader", Extensions = { file }, Action = RuleAction.LogOnly
+                }));
+            protection.ApplySnapshot(grouped);
+            Layout(protection);
+            var item = items.Items.Cast<ProtectionItem>().Single();
+            Check(item.Rules.Count == 2 && item.DirectEditTarget == null, "group requires an explicit edit target");
+
+            // Measure the detached control only. Never open its popup or dispatch a click.
+            var menu = protection.CreateRuleChoiceMenu(item, items);
+            menu.ApplyTemplate();
+            Layout(menu);
+            Check(!menu.IsOpen && menu.Items.Count == 2, "closed picker contains both rules");
+            for (int i = 0; i < menu.Items.Count; i++)
+            {
+                var entry = menu.ItemContainerGenerator.ContainerFromIndex(i) as MenuItem;
+                var rule = grouped.Rules[i];
+                Check(entry?.Header is RuleRow choice && ReferenceEquals(choice.Rule, rule.Rule) &&
+                    entry.HeaderTemplate != null, "menu header retains its rule identity");
+                var lines = PickerText(entry).ToList();
+                Check(lines.Contains(rule.Name) && lines.Contains(rule.Target) && lines.Contains(rule.Summary),
+                    "styled menu displays the bound name, target and summary");
+            }
+        }
+
+        private static IEnumerable<string> PickerText(DependencyObject node)
+        {
+            if (node is TextBlock text) yield return text.Text;
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
+                foreach (var line in PickerText(VisualTreeHelper.GetChild(node, i)))
+                    yield return line;
         }
 
         private static void TestOffline(Host host)

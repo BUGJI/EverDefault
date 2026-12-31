@@ -151,7 +151,7 @@ namespace EverDefault.App
         protected override bool MatchesText(ProtectionItem item, string query)
         {
             return SearchText.Matches(item.Title, query) || SearchText.Matches(item.Subtitle, query)
-                || SearchText.Matches(item.ModuleText, query);
+                || SearchText.Matches(item.ModuleText, query) || SearchText.Matches(item.AppPath, query);
         }
 
         protected override bool MatchesStatus(ProtectionItem item, string tag)
@@ -192,7 +192,7 @@ namespace EverDefault.App
                 _enabled++;
                 var until = DateTime.MinValue;
                 foreach (var rule in item.Rules)
-                    if (rule.PausedUntilUtc > until) until = rule.PausedUntilUtc.Value;
+                    if (rule.Enabled && rule.PausedUntilUtc > until) until = rule.PausedUntilUtc.Value;
 
                 if (until == DateTime.MinValue) continue;
                 _deadlines.Add(new Deadline { Until = until, Item = item });

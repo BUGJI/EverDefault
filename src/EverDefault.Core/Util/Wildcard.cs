@@ -7,6 +7,8 @@ namespace EverDefault.Core.Util
     /// <summary>Wildcard matching for registry paths ('*' = any chars, '?' = one char).</summary>
     public static class Wildcard
     {
+        private static readonly char[] Symbols = { '*', '?' };
+
         public static bool IsMatch(string input, string pattern)
         {
             if (string.IsNullOrEmpty(pattern))
@@ -25,7 +27,7 @@ namespace EverDefault.Core.Util
             if (string.IsNullOrEmpty(pattern))
                 return string.Empty;
 
-            var index = pattern.IndexOfAny(new[] { '*', '?' });
+            var index = pattern.IndexOfAny(Symbols);
             if (index < 0)
                 return pattern;
 
@@ -36,7 +38,7 @@ namespace EverDefault.Core.Util
 
         public static bool HasWildcard(string pattern)
         {
-            return !string.IsNullOrEmpty(pattern) && pattern.IndexOfAny(new[] { '*', '?' }) >= 0;
+            return !string.IsNullOrEmpty(pattern) && pattern.IndexOfAny(Symbols) >= 0;
         }
 
         public static string ToRegex(string pattern)

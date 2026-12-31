@@ -35,6 +35,7 @@ namespace EverDefault.DesktopSmoke
                     TestSettings(host);
                     TestPalette();
                     TestRuleLists(host);
+                    TestEditorDraft();
                     TestOffline(host);
                     TestClosePrompt();
                     Console.WriteLine("Passed {0} in-memory WPF checks.", _checks);

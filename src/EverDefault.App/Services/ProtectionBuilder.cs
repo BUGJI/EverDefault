@@ -228,18 +228,38 @@ namespace EverDefault.App
         public static List<DefaultAppRule> BuildCurrentRules(
             IEnumerable<string> extensions, IEnumerable<string> protocols)
         {
+            return BuildCurrentRules(extensions, protocols, null, AssociationCatalog.Resolve);
+        }
+
+        internal static List<DefaultAppRule> BuildCurrentRules(
+            IEnumerable<string> extensions, IEnumerable<string> protocols,
+            IEnumerable<RuleBase> existing, Func<string, AssociationKind, AssociationEntry> resolve)
+        {
             var entries = new List<AssociationEntry>();
+            // Resolve only uncovered targets. Filtering whole groups after resolving
+            // them can duplicate a covered target in a new rule and its ProgIdMap.
+            var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var links = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var app in (existing ?? Enumerable.Empty<RuleBase>()).OfType<DefaultAppRule>())
+            {
+                if (app.Extensions != null) files.UnionWith(app.Extensions.Select(DefaultAppRule.NormalizeExtension));
+                if (app.Protocols != null) links.UnionWith(app.Protocols.Select(DefaultAppRule.NormalizeProtocol));
+            }
 
             foreach (var raw in extensions ?? Enumerable.Empty<string>())
             {
-                var entry = AssociationCatalog.Resolve(raw, AssociationKind.FileExtension);
+                var extension = DefaultAppRule.NormalizeExtension(raw);
+                if (extension == null || !files.Add(extension)) continue;
+                var entry = resolve(raw, AssociationKind.FileExtension);
                 if (entry != null)
                     entries.Add(entry);
             }
 
             foreach (var raw in protocols ?? Enumerable.Empty<string>())
             {
-                var entry = AssociationCatalog.Resolve(raw, AssociationKind.UrlProtocol);
+                var protocol = DefaultAppRule.NormalizeProtocol(raw);
+                if (protocol == null || !links.Add(protocol)) continue;
+                var entry = resolve(raw, AssociationKind.UrlProtocol);
                 if (entry != null)
                     entries.Add(entry);
             }

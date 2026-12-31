@@ -385,61 +385,36 @@ namespace EverDefault.App
             await SaveRules(window.Rules, "已添加保护。");
         }
 
+        private bool _protectingCurrent;
+
         private async System.Threading.Tasks.Task ProtectCurrent(
             IList<string> extensions, IList<string> protocols)
         {
+            if (_protectingCurrent) return;
             if (_snapshot == null || !_snapshot.ServiceRunning)
             {
                 _host.ShowInfo("后台服务未运行，暂时无法添加保护。");
                 return;
             }
 
-            var rules = ProtectionBuilder.BuildCurrentRules(extensions, protocols);
+            if (_snapshot.RulesUnavailable || _snapshot.Rules == null)
+            {
+                _host.ShowInfo("正在同步已有规则，请稍后再试。");
+                _host.Refresh();
+                return;
+            }
+
+            var rules = ProtectionBuilder.BuildCurrentRules(extensions, protocols,
+                _snapshot.Rules.Select(r => r.Rule), AssociationCatalog.Resolve);
             if (rules.Count == 0)
             {
                 _host.ShowInfo("没有找到当前默认程序，或这些项目已经在保护中。");
                 return;
             }
 
-            var existing = _snapshot.Rules == null
-                ? new List<RuleBase>()
-                : _snapshot.Rules.Select(r => r.Rule).ToList();
-
-            var filtered = rules.Where(rule =>
-                (rule.Extensions ?? new List<string>()).Any(ext => !IsCovered(existing, ext, false))
-                || (rule.Protocols ?? new List<string>()).Any(p => !IsCovered(existing, p, true)))
-                .ToList();
-
-            if (filtered.Count == 0)
-            {
-                _host.ShowInfo("这些项目已经在保护中。");
-                return;
-            }
-
-            await SaveRules(filtered, "已保护当前默认程序。");
-        }
-
-        private static bool IsCovered(IEnumerable<RuleBase> existing, string target, bool protocol)
-        {
-            foreach (var app in existing.OfType<DefaultAppRule>())
-            {
-                if (protocol)
-                {
-                    if (app.Protocols != null && app.Protocols.Any(p => string.Equals(
-                        DefaultAppRule.NormalizeProtocol(p), DefaultAppRule.NormalizeProtocol(target),
-                        StringComparison.OrdinalIgnoreCase)))
-                        return true;
-                }
-                else
-                {
-                    if (app.Extensions != null && app.Extensions.Any(x => string.Equals(
-                        DefaultAppRule.NormalizeExtension(x), DefaultAppRule.NormalizeExtension(target),
-                        StringComparison.OrdinalIgnoreCase)))
-                        return true;
-                }
-            }
-
-            return false;
+            _protectingCurrent = true;
+            try { await SaveRules(rules, "已保护当前默认程序。"); }
+            finally { _protectingCurrent = false; }
         }
 
         private async System.Threading.Tasks.Task SaveRules(IEnumerable<RuleBase> rules, string message)

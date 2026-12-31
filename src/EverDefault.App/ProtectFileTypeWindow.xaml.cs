@@ -39,13 +39,10 @@ namespace EverDefault.App
                 return;
 
             var extension = Path.GetExtension(dialog.FileName);
+            // Clear the previous choice and its preview even if this file has no extension.
+            ExtensionBox.Text = string.IsNullOrWhiteSpace(extension) ? string.Empty : extension;
             if (string.IsNullOrWhiteSpace(extension))
-            {
                 CurrentText.Text = "这个文件没有扩展名。";
-                return;
-            }
-
-            ExtensionBox.Text = extension;
         }
 
         private void UpdateCurrent()

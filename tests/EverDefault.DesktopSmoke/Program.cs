@@ -10,12 +10,12 @@ using EverDefault.Ipc;
 
 namespace EverDefault.DesktopSmoke
 {
-    internal static class Program
+    internal static partial class Program
     {
         private static int _checks;
 
         [STAThread]
-        private static int Main()
+        private static int Main(string[] args)
         {
             try
             {
@@ -26,9 +26,15 @@ namespace EverDefault.DesktopSmoke
                     var resources = new EverDefault.App.App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
                     resources.InitializeComponent();
                     var host = new Host();
+                    if (args.Length == 1 && args[0] == "--measure")
+                    {
+                        RunMeasurements(host);
+                        return 0;
+                    }
                     TestActivity(host);
                     TestSettings(host);
                     TestPalette();
+                    TestRuleLists(host);
                     TestOffline(host);
                     TestClosePrompt();
                     Console.WriteLine("Passed {0} in-memory WPF checks.", _checks);
@@ -135,6 +141,60 @@ namespace EverDefault.DesktopSmoke
                 "exact match beyond first 60 commands");
             panel.Close();
             Check(list.Items.Count == 0 && !panel.IsOpen, "palette releases hidden rows");
+        }
+
+        private static void TestRuleLists(Host host)
+        {
+            var snapshot = Online();
+            foreach (var name in new[] { "alpha", "alpine", "beta" })
+                snapshot.Rules.Add(new RuleRow(new CustomRegistryRule
+                {
+                    Name = name, Action = RuleAction.LogOnly, KeyPatterns = new List<string> { "Example" }
+                }));
+            var selected = snapshot.Rules[1];
+            var page = new RuleModulePage(host, RuleModule.CustomRegistry);
+            page.ApplySnapshot(snapshot);
+            Layout(page);
+            var list = (ListBox)page.FindName("RulesList");
+            var source = list.ItemsSource;
+            var search = (TextBox)page.FindName("SearchBox");
+            list.SelectedItem = selected;
+            var editor = (RuleEditorPanel)page.FindName("Editor");
+            var nameBox = (TextBox)editor.FindName("NameBox");
+            Check(nameBox.Text == "alpine", "selecting a rule loads the inline editor");
+            nameBox.Text = "draft";
+            search.Text = "al";
+            Check(list.Items.Count == 2 && list.SelectedItem == selected, "narrowing keeps the selected rule");
+            search.Text = "alph";
+            Check(list.Items.Count == 1 && list.SelectedItem == null, "filtering hides the selected rule");
+            search.Clear();
+            Check(list.ItemsSource == source && list.SelectedItem == selected &&
+                editor.IsDirty && nameBox.Text == "draft", "clearing restores selection and preserves the draft");
+
+            var protection = new ProtectionPage(host);
+            protection.ApplySnapshot(snapshot);
+            Layout(protection);
+            var items = (ListBox)protection.FindName("ProtectionList");
+            var box = (TextBox)protection.FindName("SearchBox");
+            var view = items.ItemsSource;
+            items.SelectedIndex = 1;
+            box.Text = "beta";
+            Check(items.Items.Count == 1 && items.SelectedItem == null, "protection filter hides the selected item");
+            box.Clear();
+            Check(items.ItemsSource == view && items.SelectedIndex == 1, "protection selection survives filtering");
+
+            var next = Online();
+            next.Rules.Add(new RuleRow(new CustomRegistryRule
+            {
+                Name = "renamed", Id = selected.Rule.Id, KeyPatterns = new List<string> { "Example" },
+                Action = RuleAction.LogOnly, PausedUntilUtc = DateTime.UtcNow.AddHours(1)
+            }));
+            page.ApplySnapshot(next);
+            protection.ApplySnapshot(next);
+            Check(list.SelectedItem == next.Rules[0] && nameBox.Text == "draft" && selected.Name == "alpine",
+                "a fresh snapshot replaces the row without changing the old snapshot or draft");
+            Check(items.Items.Count == 1 && (items.SelectedItem as ProtectionItem)?.Title == "renamed"
+                && ((Button)protection.FindName("ResumeAllButton")).IsEnabled, "protection refresh follows rule ID");
         }
 
         private static void TestOffline(Host host)

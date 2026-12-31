@@ -20,18 +20,15 @@ namespace EverDefault.Service.Hosting
     /// </summary>
     public sealed class EngineHost : IDisposable
     {
-        private const int MaxLogEntries = 5000;
-
         private readonly IRuleStore _rules;
         private readonly IBaselineStore _baselines;
-        private readonly IChangeLogStore _log;
+        private readonly ServiceActivityLog _log;
         private readonly ISettingsStore _settings;
         private readonly SettingsWriter _settingsWriter;
         private readonly OsInfo _os;
         private readonly IRegistryAccess _registry;
         private readonly Func<UserScopeMode, UserScope> _resolveScope;
         private readonly Func<Action, IDisposable> _deferSession;
-        private readonly EngineMetrics _metrics = new EngineMetrics();
         private readonly RuleCatalog _catalog = new RuleCatalog();
         private readonly RegistryWatchManager _watchers;
         private readonly RuleScheduler _scheduler;
@@ -51,8 +48,6 @@ namespace EverDefault.Service.Hosting
         private bool _monitoringStopped;
         private bool _retryReload;
         private DateTime _startedUtc;
-        private int _logGeneration;
-        private int _logRetentionRevision;
         private bool _disposed;
 
         public event Action<string> Trace;
@@ -84,7 +79,6 @@ namespace EverDefault.Service.Hosting
         {
             _rules = rules;
             _baselines = baselines;
-            _log = log;
             _settings = settings;
             _settingsWriter = new SettingsWriter(settings);
             _os = os;
@@ -93,7 +87,7 @@ namespace EverDefault.Service.Hosting
             _deferSession = deferSession;
 
             _userScope = _resolveScope(settings.Load().TargetUserScope);
-            log.Appended += _metrics.OnLogAppended;
+            _log = new ServiceActivityLog(log);
 
             _watchers = new RegistryWatchManager(OnWatcherChanged, RaiseTrace);
             _scheduler = new RuleScheduler(OnRuleDue, RaiseTrace);
@@ -133,8 +127,7 @@ namespace EverDefault.Service.Hosting
             UpgradeLegacyDefaultAppRules();
             Reload();
 
-            MaintainLog(_settings.Load());
-            _metrics.SetLogLastId(_log.LastId);
+            _log.Maintain(_settings.Load, RaiseTrace);
             _logMaintenance = new Timer(OnLogMaintenanceTick, null, 60000, 3600000);
 
             _pipe = new PipeServer(
@@ -303,26 +296,9 @@ namespace EverDefault.Service.Hosting
                 _execution.RunAutomatic(rule, handler, ChangeOrigin.Scheduler);
         }
 
-        private void MaintainLog(AppSettings settings)
-        {
-            try
-            {
-                var days = settings == null ? 30 : settings.LogRetentionDays;
-                if (days <= 0)
-                    days = 30;
-
-                if (_log.Maintenance(DateTime.UtcNow.AddDays(-days), MaxLogEntries) > 0)
-                    Interlocked.Increment(ref _logRetentionRevision);
-            }
-            catch (Exception ex)
-            {
-                RaiseTrace("log maintenance: " + ex.Message);
-            }
-        }
-
         private void OnLogMaintenanceTick(object state)
         {
-            MaintainLog(_settings.Load());
+            _log.Maintain(_settings.Load, RaiseTrace);
         }
 
         /// <summary>
@@ -353,7 +329,7 @@ namespace EverDefault.Service.Hosting
             var snapshot = _catalog.Read(out var revision);
             var settings = _settings.Load();
 
-            return new ServiceStatus
+            var status = new ServiceStatus
             {
                 Running = true,
                 MonitoringEnabled = settings.MonitoringEnabled,
@@ -365,14 +341,10 @@ namespace EverDefault.Service.Hosting
                 ActiveWatchers = _watchers.ActiveCount,
                 LastAssociationSignalUtc = _watchers.LastAssociationSignalUtc,
                 RuleCount = snapshot.RuleCount,
-                ObservedCount = _metrics.ObservedCount,
-                BlockedCount = _metrics.BlockedCount,
-                FailedCount = _metrics.FailedCount,
-                RulesRevision = revision,
-                LogGeneration = Volatile.Read(ref _logGeneration),
-                LogRetentionRevision = Volatile.Read(ref _logRetentionRevision),
-                LogLastId = _log.LastId
+                RulesRevision = revision
             };
+            _log.FillStatus(status);
+            return status;
         }
 
         public RuleListResult GetRules()
@@ -499,11 +471,11 @@ namespace EverDefault.Service.Hosting
             return _log.LastId;
         }
 
+        internal LogPage GetLogPage(LogQuery query) => _log.ReadPage(query);
+
         public void ClearLog()
         {
             _log.Clear();
-            _metrics.Reset();
-            Interlocked.Increment(ref _logGeneration);
         }
 
         public AppSettings GetSettings()
@@ -514,7 +486,7 @@ namespace EverDefault.Service.Hosting
         public void SaveSettings(AppSettings settings, AppSettings expected = null)
         {
             _settingsWriter.Save(settings, expected);
-            MaintainLog(_settings.Load());
+            _log.Maintain(_settings.Load, RaiseTrace);
             Reload();
         }
 
@@ -585,8 +557,7 @@ namespace EverDefault.Service.Hosting
                 _logMaintenance = null;
             }
 
-            _log.Appended -= _metrics.OnLogAppended;
-            _log.Flush();
+            _log.Dispose();
 
             _pipe?.Dispose();
         }

@@ -30,7 +30,8 @@ namespace EverDefault.App
 
         private IInputElement _returnFocus;
         private int _session;
-        private List<PaletteCommand> _all = new List<PaletteCommand>();
+        private PaletteSearch _search;
+        private string _appliedQuery;
         private List<PaletteCommand> _matches = new List<PaletteCommand>();
 
         public CommandPalette()
@@ -47,9 +48,10 @@ namespace EverDefault.App
         {
             if (!IsOpen) _returnFocus = Keyboard.FocusedElement;
             var session = ++_session;
-            _all = (commands ?? Enumerable.Empty<PaletteCommand>())
+            _appliedQuery = null;
+            _search = new PaletteSearch((commands ?? Enumerable.Empty<PaletteCommand>())
                 .Where(c => c != null && !string.IsNullOrWhiteSpace(c.Title))
-                .ToList();
+                .ToList());
 
             if (QueryBox.Text.Length == 0 || !IsOpen)
             {
@@ -73,7 +75,8 @@ namespace EverDefault.App
             Visibility = Visibility.Collapsed;
             _session++;
             ResultList.ItemsSource = null;
-            _all.Clear();
+            _search = null;
+            _appliedQuery = null;
             _matches.Clear();
             var previous = _returnFocus as UIElement;
             _returnFocus = null;
@@ -84,8 +87,10 @@ namespace EverDefault.App
         private void ApplyFilter()
         {
             var query = (QueryBox.Text ?? string.Empty).Trim();
+            if (_search == null || query == _appliedQuery) return;
             int total;
-            _matches = DesktopPageTools.FindCommands(_all, query, MaxVisible, out total);
+            _matches = _search.Find(query, MaxVisible, out total);
+            _appliedQuery = query;
             ResultCount.Text = total > MaxVisible ? "已显示前 " + MaxVisible + " 项，共 " + total + " 项" : "共 " + total + " 项";
             ResultList.ItemsSource = _matches;
             EmptyHint.Visibility = _matches.Count == 0 ? Visibility.Visible : Visibility.Collapsed;

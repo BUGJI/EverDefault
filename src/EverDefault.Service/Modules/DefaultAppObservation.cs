@@ -10,15 +10,16 @@ namespace EverDefault.Service.Modules
     internal static class DefaultAppObservation
     {
         internal static RuleRunOutcome Check(ModuleContext context, UserScope scope, DefaultAppRule rule,
-            ChangeOrigin origin)
+            ChangeOrigin origin, HashSet<string> targets)
         {
             var coverage = new RuleRunCoverage();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var sid in scope.Sids ?? Array.Empty<string>())
             {
                 if (string.IsNullOrWhiteSpace(sid) || !seen.Add(sid)) continue;
-                coverage.Targeted++;
                 var root = @"HKEY_USERS\" + sid;
+                if (targets != null && !targets.AnyUnder(root)) continue;
+                coverage.Targeted++;
                 try
                 {
                     if (!context.Registry.KeyExists(root))
@@ -36,9 +37,11 @@ namespace EverDefault.Service.Modules
                         var desired = rule.ResolveProgId(extension);
                         if (string.IsNullOrWhiteSpace(desired)) continue;
                         var path = root + "\\" + RegistryPaths.FileExts + "\\" + extension;
-                        if (checkedPaths.Add(path))
-                            Inspect(context, rule, origin, path, desired, rule.ManageFileAssociation
-                                ? root + "\\" + RegistryPaths.Classes + "\\" + extension : null);
+                        var fallback = rule.ManageFileAssociation
+                            ? root + "\\" + RegistryPaths.Classes + "\\" + extension : null;
+                        if (targets != null && !targets.Contains(path) &&
+                            (fallback == null || !targets.Contains(fallback))) continue;
+                        if (checkedPaths.Add(path)) Inspect(context, rule, origin, path, desired, fallback);
                     }
                     var protocolId = rule.ResolveProtocolProgId();
                     if (protocolId != null)
@@ -48,6 +51,7 @@ namespace EverDefault.Service.Modules
                             var protocol = DefaultAppRule.NormalizeProtocol(raw);
                             if (protocol == null) continue;
                             var path = root + "\\" + RegistryPaths.UrlAssociations + "\\" + protocol;
+                            if (targets != null && !targets.Contains(path)) continue;
                             if (checkedPaths.Add(path)) Inspect(context, rule, origin, path, protocolId, null);
                         }
                     }
@@ -65,6 +69,14 @@ namespace EverDefault.Service.Modules
             const string reason = "部分用户的默认应用声明无法读取。";
             return coverage.Processed == 0 ? RuleRunOutcome.Failed(reason, coverage)
                 : RuleRunOutcome.Partial(reason, coverage);
+        }
+
+        private static bool AnyUnder(this HashSet<string> targets, string root)
+        {
+            var prefix = root + "\\";
+            foreach (var target in targets)
+                if (target.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
         }
 
         private static void Inspect(ModuleContext context, DefaultAppRule rule, ChangeOrigin origin,

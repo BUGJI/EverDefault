@@ -30,11 +30,20 @@ namespace EverDefault.Service.Modules
         private const string HkcuUrlAssoc = RegistryPaths.HkcuUrlAssociations + "\\";
 
         private readonly ModuleContext _ctx;
+        private readonly HashSet<string> _observedTargets;
 
         public DefaultAppHandler(ModuleContext ctx)
         {
             _ctx = ctx;
         }
+
+        private DefaultAppHandler(ModuleContext ctx, HashSet<string> observedTargets) : this(ctx)
+        {
+            _observedTargets = observedTargets;
+        }
+
+        internal DefaultAppHandler ForObservation(HashSet<string> targets) =>
+            new DefaultAppHandler(_ctx, targets);
 
         public RuleModule Module
         {
@@ -96,8 +105,8 @@ namespace EverDefault.Service.Modules
 
             // A log-only rule must never open a writable user hive or enter restore logic.
             if (app.Action == RuleAction.LogOnly)
-                return DefaultAppObservation.Check(_ctx, scope, app, origin);
-            if (app.Action != RuleAction.Restore)
+                return DefaultAppObservation.Check(_ctx, scope, app, origin, _observedTargets);
+            if (_observedTargets != null || app.Action != RuleAction.Restore)
                 return RuleRunOutcome.Failed("此操作不适用于默认应用规则。");
 
             var coverage = new RuleRunCoverage();

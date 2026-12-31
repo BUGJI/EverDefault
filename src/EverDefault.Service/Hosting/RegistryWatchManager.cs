@@ -262,7 +262,7 @@ namespace EverDefault.Service.Hosting
 
             try
             {
-                var signal = dispatch.For(plan.Rule, plan.Handler);
+                var signal = dispatch.For(plan.Rule, plan.Handler, plan.Target.KeyPath);
                 bool exactAssociation = exact && plan.Rule is DefaultAppRule;
                 watcher.Changed += (sender, args) =>
                 {

@@ -133,6 +133,73 @@ namespace EverDefault.Tests
             }
         }
 
+        [Fact]
+        public void SingleProtocolNotificationDoesNotReportOtherTargetsOrAccounts()
+        {
+            _profiles.Users = new[] { "alice", "alice2", "denied" };
+            _rule.Protocols.AddRange(new[] { "one", "two", "three" });
+            _rule.ProtocolProgId = "Demo.Protocol";
+            _memory.Missing = true;
+            var path = @"HKEY_USERS\alice\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\two";
+            var handler = new DefaultAppHandler(new ModuleContext
+            {
+                Registry = _memory, Log = _memory, GetUserScope = () => _profiles
+            }).ForObservation(new HashSet<string>(StringComparer.OrdinalIgnoreCase) { path.ToUpperInvariant() });
+            var result = handler.Handle(_rule, ChangeOrigin.Watcher);
+            Assert.True(result.Succeeded);
+            Assert.Equal(1, result.Coverage.Targeted);
+            Assert.Equal(1, _memory.Reads);
+            Assert.Equal(path + @"\UserChoice", Assert.Single(_memory.Events).KeyPath);
+            Assert.Equal(0, _profiles.Opens);
+            Assert.Equal(0, _memory.Writes);
+        }
+
+        [Fact]
+        public void CoalescedAndOverdueWindowsEachOwnTheirChangedPaths()
+        {
+            _profiles.Users = new[] { "alice", "bob" };
+            _rule.Extensions.Add(".other");
+            var handler = new DefaultAppHandler(new ModuleContext
+            {
+                Registry = _memory, Log = _memory, GetUserScope = () => _profiles
+            });
+            var ticks = new Queue<Action>();
+            long now = 0;
+            int passes = 0;
+            Action trailing = null;
+            using (var dispatch = new WatchDispatch((rule, h) =>
+            {
+                passes++;
+                if (passes == 1)
+                {
+                    trailing();
+                    now += 80;
+                    ticks.Dequeue()();
+                }
+                h.Handle(rule, ChangeOrigin.Watcher);
+            }, null, (delay, tick) => { ticks.Enqueue(tick); return new System.IO.MemoryStream(); }, () => now))
+            {
+                var alice = dispatch.For(_rule, handler, @"HKEY_USERS\alice\Software\Classes\.demo");
+                var bob = dispatch.For(_rule, handler, @"HKEY_USERS\bob\Software\Classes\.other");
+                trailing = dispatch.For(_rule, handler, @"HKEY_USERS\bob\Software\Classes\.demo");
+                alice();
+                now = 30;
+                ticks.Dequeue()(); // early tick, must retain the first target
+                bob();
+                alice();
+                now = 80;
+                ticks.Dequeue()();
+            }
+            Assert.Equal(2, passes);
+            Assert.Equal(3, _memory.Reads);
+            Assert.Equal(3, _memory.Events.Count);
+            Assert.Contains(@"\alice\", _memory.Events[0].KeyPath);
+            Assert.Contains(@"\.other\", _memory.Events[1].KeyPath);
+            Assert.Contains(@"\bob\", _memory.Events[2].KeyPath);
+            Assert.Contains(@"\.demo\", _memory.Events[2].KeyPath);
+            Assert.Equal(0, _memory.Writes);
+        }
+
         private sealed class Profiles : UserScope
         {
             internal int Opens;

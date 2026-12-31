@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <ConflictSourceRoot Condition="'$(ConflictSourceRoot)' == ''">$(MSBuildThisFileDirectory)..\..</ConflictSourceRoot>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(ConflictSourceRoot)\src\EverDefault.Core\EverDefault.Core.csproj" />
+  </ItemGroup>
+</Project>

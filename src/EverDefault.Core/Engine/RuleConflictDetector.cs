@@ -60,23 +60,22 @@ namespace EverDefault.Core.Engine
                 if (group.Count < 2 || group.All(rule => SameOutcome(group[0], rule)))
                     continue;
 
-                // Literal keys can only overlap an identical key or a row containing
-                // a wildcard. Keep the original overlap predicate for the latter,
-                // including rows that mix literal keys and patterns.
+                // A mixed rule contributes to both indexes. Keep the fast literal-only
+                // path free of prefix sorting and wildcard allocations.
                 var literals = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
-                var patterns = new List<int>();
+                bool hasPatterns = false;
                 for (int i = 0; i < group.Count; i++)
                 {
                     var keys = group[i].KeyPatterns;
                     if (keys == null) continue;
-                    if (keys.Exists(Wildcard.HasWildcard))
-                    {
-                        patterns.Add(i);
-                        continue;
-                    }
                     foreach (var key in keys)
                     {
                         if (string.IsNullOrEmpty(key)) continue;
+                        if (Wildcard.HasWildcard(key))
+                        {
+                            hasPatterns = true;
+                            continue;
+                        }
                         if (!literals.TryGetValue(key, out var members))
                             literals.Add(key, members = new List<int>());
                         if (members.Count == 0 || members[members.Count - 1] != i)
@@ -88,23 +87,15 @@ namespace EverDefault.Core.Engine
                 // share many literals. Preserve report order (first, second).
                 var visited = new int[group.Count];
                 var hits = new List<int>();
-                int nextPattern = 0;
+                var patterns = hasPatterns ? new PatternIndex(group) : null;
                 for (int i = 0; i < group.Count - 1; i++)
                 {
                     var first = group[i];
-                    if (nextPattern < patterns.Count && patterns[nextPattern] == i)
-                    {
-                        nextPattern++;
-                        for (int j = i + 1; j < group.Count; j++)
-                            CheckPattern(first, group[j], reports);
-                        continue;
-                    }
                     if (first.KeyPatterns == null || first.KeyPatterns.Count == 0) continue;
                     hits.Clear();
                     foreach (var key in first.KeyPatterns)
                     {
-                        if (string.IsNullOrEmpty(key)) continue;
-                        var members = literals[key];
+                        if (string.IsNullOrEmpty(key) || !literals.TryGetValue(key, out var members)) continue;
                         for (int p = members.Count - 1; p >= 0 && members[p] > i; p--)
                         {
                             int j = members[p];
@@ -113,12 +104,7 @@ namespace EverDefault.Core.Engine
                             if (!SameOutcome(first, group[j])) hits.Add(j);
                         }
                     }
-                    for (int p = nextPattern; p < patterns.Count; p++)
-                    {
-                        int j = patterns[p];
-                        if (!SameOutcome(first, group[j]) && Overlap(first, group[j]))
-                            hits.Add(j);
-                    }
+                    patterns?.Find(i, visited, hits);
                     hits.Sort();
                     foreach (int j in hits)
                         reports.Add(CustomReport(first, group[j]));
@@ -136,39 +122,121 @@ namespace EverDefault.Core.Engine
                 First = a, Second = b, Description = "key patterns overlap with different expected states"
             };
 
-        private static void CheckPattern(CustomRegistryRule a, CustomRegistryRule b, List<ConflictReport> reports)
+        // In sorted order all paths below a prefix form one contiguous range. Link
+        // each path to enclosing ranges as well, so queries can stay in input order
+        // without building a set of all potentially overlapping pairs.
+        private sealed class PatternIndex
         {
-            if (!SameOutcome(a, b) && Overlap(a, b))
-                reports.Add(CustomReport(a, b));
-        }
+            private sealed class Path
+            {
+                internal string Text, Prefix, IndexKey;
+                internal int Row, Position, End;
+                internal bool Pattern;
+                internal Path Parent, Next;
+            }
 
-        private static bool Overlap(CustomRegistryRule a, CustomRegistryRule b)
-        {
-            if (a.KeyPatterns == null || b.KeyPatterns == null) return false;
-            foreach (var first in a.KeyPatterns)
-                foreach (var second in b.KeyPatterns)
-                    if (PatternsOverlap(first, second)) return true;
-            return false;
-        }
+            private readonly List<CustomRegistryRule> _rules;
+            private readonly List<Path> _sorted = new List<Path>();
+            private readonly Path[] _rows;
 
-        private static bool PatternsOverlap(string a, string b)
-        {
-            if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b))
-                return false;
+            internal PatternIndex(List<CustomRegistryRule> rules)
+            {
+                _rules = rules;
+                _rows = new Path[rules.Count];
+                HashSet<string> seen = null;
+                for (int i = 0; i < rules.Count; i++)
+                {
+                    var keys = rules[i].KeyPatterns;
+                    if (keys == null) continue;
+                    if (keys.Count > 1)
+                    {
+                        if (seen == null) seen = new HashSet<string>(StringComparer.Ordinal);
+                        else seen.Clear();
+                    }
+                    foreach (var text in keys)
+                    {
+                        if (string.IsNullOrEmpty(text) || (keys.Count > 1 && !seen.Add(text))) continue;
+                        bool pattern = Wildcard.HasWildcard(text);
+                        var prefix = pattern ? Wildcard.StaticPrefix(text) : text;
+                        _rows[i] = new Path
+                        {
+                            Row = i, Next = _rows[i], Text = text, Pattern = pattern,
+                            Prefix = prefix, IndexKey = IndexPrefix(prefix)
+                        };
+                        _sorted.Add(_rows[i]);
+                    }
+                }
 
-            // If neither has a wildcard, compare directly.
-            if (!Wildcard.HasWildcard(a) && !Wildcard.HasWildcard(b))
-                return string.Equals(a, b, System.StringComparison.OrdinalIgnoreCase);
+                _sorted.Sort((a, b) =>
+                {
+                    int order = StringComparer.OrdinalIgnoreCase.Compare(a.IndexKey, b.IndexKey);
+                    return order != 0 ? order : b.Pattern.CompareTo(a.Pattern);
+                });
+                Path parent = null;
+                for (int i = 0; i < _sorted.Count; i++)
+                {
+                    var path = _sorted[i];
+                    while (parent != null && !path.IndexKey.StartsWith(parent.IndexKey, StringComparison.OrdinalIgnoreCase))
+                    {
+                        parent.End = i;
+                        parent = parent.Parent;
+                    }
+                    path.Parent = parent;
+                    path.Position = i;
+                    path.End = i + 1;
+                    if (path.Pattern || path.IndexKey.Length < path.Text.Length)
+                    {
+                        parent = path;
+                        path.End = _sorted.Count;
+                    }
+                }
+            }
 
-            // Otherwise test each against the other and their static prefixes.
-            if (Wildcard.IsMatch(a, b) || Wildcard.IsMatch(b, a))
-                return true;
+            // Invariant regex casing and ordinal-ignore-case are not identical for
+            // every Unicode letter. Use a conservative range and verify actual keys.
+            private static string IndexPrefix(string text)
+            {
+                for (int i = 0; i < text.Length; i++)
+                {
+                    char c = text[i];
+                    if (c > 127 && (char.IsSurrogate(c) || char.ToUpperInvariant(c) != char.ToLowerInvariant(c)))
+                        return text.Substring(0, i);
+                }
+                return text;
+            }
 
-            var prefixA = Wildcard.StaticPrefix(a);
-            var prefixB = Wildcard.StaticPrefix(b);
+            internal void Find(int row, int[] visited, List<int> hits)
+            {
+                for (var a = _rows[row]; a != null; a = a.Next)
+                {
+                    for (var parent = a.Parent; parent != null; parent = parent.Parent)
+                        Check(a, parent, visited, hits);
+                    for (int p = a.Position + 1; p < a.End; p++)
+                        Check(a, _sorted[p], visited, hits);
+                }
+            }
 
-            return prefixA.StartsWith(prefixB, System.StringComparison.OrdinalIgnoreCase)
-                   || prefixB.StartsWith(prefixA, System.StringComparison.OrdinalIgnoreCase);
+            private void Check(Path a, Path b, int[] visited, List<int> hits)
+            {
+                if (b.Row <= a.Row || visited[b.Row] == a.Row + 1 || (!a.Pattern && !b.Pattern))
+                    return;
+                if (!SameOutcome(_rules[a.Row], _rules[b.Row]))
+                {
+                    if (!Overlap(a, b)) return;
+                    hits.Add(b.Row);
+                }
+                visited[b.Row] = a.Row + 1;
+            }
+
+            private static bool Overlap(Path a, Path b)
+            {
+                // A literal is a single target, not every child of its parent.
+                if (!a.Pattern) return Wildcard.IsMatch(a.Text, b.Text);
+                if (!b.Pattern) return Wildcard.IsMatch(b.Text, a.Text);
+                return a.Prefix.StartsWith(b.Prefix, StringComparison.OrdinalIgnoreCase)
+                    || b.Prefix.StartsWith(a.Prefix, StringComparison.OrdinalIgnoreCase)
+                    || Wildcard.IsMatch(a.Text, b.Text) || Wildcard.IsMatch(b.Text, a.Text);
+            }
         }
 
         // Most shared targets agree. Store a single list until the first differing

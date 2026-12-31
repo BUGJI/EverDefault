@@ -241,14 +241,16 @@ namespace EverDefault.Tests
             var f = new Fake(a);
             f.Service.PublishAutomaticPlan(f.Catalog.Current, new[] { a });
             var timers = new List<Action>();
+            long now = 0;
             using (var dispatch = new WatchDispatch(
                 (row, handler) => f.Service.RunAutomatic(row, handler, ChangeOrigin.Watcher),
                 null, (delay, tick) =>
                 {
-                    Assert.Equal(500, delay);
-                    timers.Add(tick);
+                    Assert.Equal(WatchDispatch.FixedDelay, delay);
+                    var due = now + delay;
+                    timers.Add(() => { now = due; tick(); });
                     return new System.IO.MemoryStream();
-                }))
+                }, () => now))
             {
                 var signals = Enumerable.Range(0, 12).Select(i => dispatch.For(a, f)).ToList();
                 for (int i = 0; i < 80; i++)

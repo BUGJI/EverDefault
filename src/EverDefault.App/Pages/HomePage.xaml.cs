@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -18,6 +19,8 @@ namespace EverDefault.App
         private AppSettings _settings;
         private List<RuleRow> _lastRules;
         private List<ActivityItem> _lastLogs;
+        private HomeFeedback _feedback;
+        private bool _pauseBusy;
         private bool _runBusy;
         private bool _browserCovered;
         private bool _docsCovered;
@@ -27,172 +30,97 @@ namespace EverDefault.App
         {
             _host = host;
             InitializeComponent();
-            RunNowButton.IsEnabled = PauseMenuButton.IsEnabled = PauseButton.IsEnabled = false;
+            ApplySnapshot(new RefreshSnapshot { ServiceStarting = true });
         }
 
         public void ApplySnapshot(RefreshSnapshot snapshot)
         {
             _snapshot = snapshot;
-
-            if (snapshot.NewSession || snapshot.LogReset)
+            _feedback = HomeFeedback.Describe(snapshot, DateTime.UtcNow, _feedback);
+            if (snapshot?.NewSession == true || !_feedback.Connected)
             {
                 _lastRules = null;
-                _lastLogs = null;
-                RecentList.ItemsSource = null;
+                ActionStatus.Visibility = Visibility.Collapsed;
             }
 
-            if (!snapshot.ServiceRunning || snapshot.Status == null)
+            StatusTitle.Text = _feedback.Title;
+            StatusDetail.Text = _feedback.Detail;
+            ModeLabel.Text = _feedback.ModeLabel;
+            var tone = _feedback.ForegroundKey;
+            var waiting = _feedback.Paused || (!_feedback.Connected && !_feedback.CanReconnect);
+            SetTone(tone == "DangerBrush" ? "DangerSubtleBrush" :
+                    tone == "SuccessBrush" ? "SuccessSubtleBrush" : "WarningSubtleBrush",
+                tone, waiting ? "\uE769" : tone == "SuccessBrush" ? "\uE73E" : "\uE7BA");
+            HeroCard.BorderBrush = TryFindResource(_feedback.HasConflicts && _feedback.MonitoringEnabled
+                && !_feedback.Paused ? "WarningBrush" : "CardBorderBrush") as Brush;
+            ManageProtectionButton.Visibility = _feedback.ShowManage ? Visibility.Visible : Visibility.Collapsed;
+            ReconnectButton.Visibility = _feedback.CanReconnect ? Visibility.Visible : Visibility.Collapsed;
+            ProtectionActions.Visibility = _feedback.Connected ? Visibility.Visible : Visibility.Collapsed;
+            UpdateActions();
+
+            // A missing status is not a measured zero, and a historical failure
+            // count does not establish whether a rule is currently failing.
+            var status = _feedback.Connected ? snapshot.Status : null;
+            ObservedText.Text = status?.ObservedCount.ToString() ?? "—";
+            BlockedText.Text = status?.BlockedCount.ToString() ?? "—";
+            FailedText.Text = status?.FailedCount.ToString() ?? "—";
+            FailedCard.Visibility = status?.FailedCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (status?.FailedCount > 0)
+                FailedAlertText.Text = "本次后台启动以来记录了 " + status.FailedCount + " 次失败。";
+
+            ConflictCard.Visibility = _feedback.HasConflicts ? Visibility.Visible : Visibility.Collapsed;
+            if (_feedback.HasConflicts)
+                ConflictText.Text = _feedback.Conflicting > 0
+                    ? "有 " + _feedback.Conflicting + " 条已启用的规则存在冲突，暂时不会生效。"
+                    : "检测到规则冲突，请核对保护设置。";
+
+            if (!_feedback.RulesReady)
             {
+                // Never show a previous session's coverage while disconnected.
                 _lastRules = null;
-                _lastLogs = null;
-                if (snapshot.RulesUnavailable)
-                {
-                    StatusTitle.Text = "正在重新同步规则";
-                    StatusDetail.Text = "后台已连接，等待最新规则。";
-                    ReconnectButton.Visibility = Visibility.Collapsed;
-                    SetTone("WarningSubtleBrush", "WarningBrush", "\uE769");
-                }
-                else if (snapshot.ServiceStarting)
-                {
-                    StatusTitle.Text = "正在启动后台保护…";
-                    StatusDetail.Text = string.Empty;
-                    ReconnectButton.Visibility = Visibility.Collapsed;
-                    SetTone("WarningSubtleBrush", "WarningBrush", "\uE769");
-                }
-                else
-                {
-                    StatusTitle.Text = "后台保护未运行";
-                    StatusDetail.Text = string.Empty;
-                    ReconnectButton.Visibility = Visibility.Visible;
-                    SetTone("DangerSubtleBrush", "DangerBrush", "\uE7BA");
-                }
-
-                PauseButton.IsEnabled = false;
-                PauseButton.Content = "暂停 1 小时";
-                PauseMenuButton.IsEnabled = false;
-                RunNowButton.IsEnabled = false;
-                ModeLabel.Text = snapshot.RulesUnavailable ? "同步中" : "未连接";
-                ObservedText.Text = "0";
-                BlockedText.Text = "0";
-                FailedText.Text = "0";
-                RecentEmpty.Visibility = Visibility.Visible;
-                RecentList.ItemsSource = null;
-                LastEventText.Visibility = Visibility.Collapsed;
-                ConflictCard.Visibility = Visibility.Collapsed;
-                FailedCard.Visibility = Visibility.Collapsed;
-                var state = snapshot.RulesUnavailable ? "正在重新同步规则"
-                    : snapshot.ServiceStarting ? "正在启动后台保护…" : "后台保护未运行";
-                BrowserStateText.Text = state;
-                DocsStateText.Text = state;
-                NameSpaceStateText.Text = state;
-                BrowserButton.IsEnabled = false;
-                DocsButton.IsEnabled = false;
-                NameSpaceButton.IsEnabled = false;
-                BrowserDoneBadge.Visibility = Visibility.Collapsed;
-                DocsDoneBadge.Visibility = Visibility.Collapsed;
-                _browserCovered = false;
-                _docsCovered = false;
-                _nsCovered = false;
-                UpdateRecommendLayout();
-                HeroCard.BorderBrush = TryFindResource("CardBorderBrush") as Brush;
-                return;
+                RecommendSection.Visibility = RecommendDoneCard.Visibility = Visibility.Collapsed;
+                BrowserButton.IsEnabled = DocsButton.IsEnabled = NameSpaceButton.IsEnabled = false;
             }
-
-            var status = snapshot.Status;
-            var now = DateTime.UtcNow;
-            var paused = status.PauseUntilUtc.HasValue && status.PauseUntilUtc.Value > now;
-            var monitoring = status.MonitoringEnabled;
-            var ruleCount = snapshot.Rules?.Count(row => row.Rule.Enabled) ?? 0;
-            var allDisabled = ruleCount == 0 && snapshot.Rules?.Count > 0;
-            var conflicts = snapshot.Conflicts ?? new List<string>();
-            var failedCount = status.FailedCount;
-            var hasAttention = monitoring && !paused && (conflicts.Count > 0 || failedCount > 0);
-
-            if (!monitoring)
+            else if (!ReferenceEquals(_lastRules, snapshot.Rules))
             {
-                StatusTitle.Text = "保护已关闭";
-                StatusDetail.Text = string.Empty;
-                SetTone("WarningSubtleBrush", "WarningBrush", "\uE7BA");
-            }
-            else if (paused)
-            {
-                StatusTitle.Text = "保护已暂停";
-                StatusDetail.Text = "将在 " + status.PauseUntilUtc.Value.ToLocalTime().ToString("MM-dd HH:mm")
-                                    + " 自动恢复。";
-                SetTone("WarningSubtleBrush", "WarningBrush", "\uE769");
-            }
-            else if (allDisabled)
-            {
-                StatusTitle.Text = "全部保护项已停用";
-                StatusDetail.Text = "请在“我的保护”中启用所需的保护项。";
-                SetTone("WarningSubtleBrush", "WarningBrush", "\uE7BA");
-            }
-            else if (hasAttention)
-            {
-                StatusTitle.Text = "正在保护，但有情况需要处理";
-                StatusDetail.Text = ruleCount == 0
-                    ? "还没有保护项。"
-                    : "已启用 " + ruleCount + " 条规则。";
-                SetTone("WarningSubtleBrush", "WarningBrush", "\uE7BA");
-            }
-            else if (ruleCount == 0)
-            {
-                StatusTitle.Text = snapshot.Rules == null ? "正在读取保护项" : "还没有保护项";
-                StatusDetail.Text = snapshot.Rules == null ? string.Empty : "添加保护项后，后台才会按规则处理变更。";
-                SetTone("WarningSubtleBrush", "WarningBrush", "\uE7BA");
-            }
-            else
-            {
-                StatusTitle.Text = "正在保护你的设置";
-                StatusDetail.Text = "已启用 " + ruleCount + " 条规则。";
-                SetTone("SuccessSubtleBrush", "SuccessBrush", "\uE73E");
-            }
-
-            // Switching to the attention state also tints the hero border.
-            HeroCard.BorderBrush = TryFindResource(hasAttention ? "WarningBrush" : "CardBorderBrush") as Brush;
-
-            PauseButton.IsEnabled = true;
-            PauseMenuButton.IsEnabled = monitoring;
-            PauseButton.Content = paused
-                ? "立即恢复"
-                : monitoring ? "暂停 1 小时" : "恢复保护";
-            RunNowButton.IsEnabled = !_runBusy && CanRunNow(snapshot);
-            ReconnectButton.Visibility = Visibility.Collapsed;
-
-            ModeLabel.Text = status.HostMode == ServiceHostMode.Service ? "服务模式" : "用户模式";
-
-            ObservedText.Text = status.ObservedCount.ToString();
-            BlockedText.Text = status.BlockedCount.ToString();
-            FailedText.Text = status.FailedCount.ToString();
-
-            ConflictCard.Visibility = conflicts.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-            ConflictText.Text = "有 " + conflicts.Count + " 组保护设置互相冲突，这些规则暂时不会生效。";
-
-            FailedCard.Visibility = failedCount > 0 ? Visibility.Visible : Visibility.Collapsed;
-            FailedAlertText.Text = "本次运行以来有 " + failedCount + " 次拦截没有成功，部分修改可能还没有被改回。";
-
-            if (snapshot.Rules != null && !ReferenceEquals(snapshot.Rules, _lastRules))
-            {
+                UpdateRecommendations(snapshot.Rules.Select(row => row.Rule).ToList());
                 _lastRules = snapshot.Rules;
-                UpdateRecommendations(snapshot.Rules.Select(r => r.Rule).ToList());
-            }
-            else if (snapshot.Rules == null && _lastRules == null)
-            {
-                UpdateRecommendations(new List<RuleBase>());
             }
 
-            if ((snapshot.Logs != null && !ReferenceEquals(snapshot.Logs, _lastLogs))
-                || RecentList.ItemsSource == null)
+            UpdateRecent(snapshot);
+        }
+
+        private void UpdateActions()
+        {
+            bool available = _feedback.Connected && !_pauseBusy;
+            PauseButton.IsEnabled = available;
+            PauseButton.Content = _pauseBusy ? "正在更新…" : _feedback.PauseLabel;
+            PauseButton.ToolTip = _pauseBusy ? "正在等待后台确认。" : _feedback.PauseHint;
+            PauseMenuButton.IsEnabled = available && _feedback.MonitoringEnabled;
+            ResumeMenuItem.IsEnabled = PauseMenuButton.IsEnabled && _feedback.Paused;
+            if (!PauseMenuButton.IsEnabled) PauseMenuButton.ContextMenu.IsOpen = false;
+
+            RunNowButton.IsEnabled = !_runBusy && _feedback.CanCheck;
+            RunNowButton.Content = _runBusy ? "正在检查…" : "立即检查并修复";
+            RunNowButton.ToolTip = _runBusy ? "请等待检查结果。" : _feedback.RunHint;
+        }
+
+        private void UpdateRecent(RefreshSnapshot snapshot)
+        {
+            var logs = _feedback.Connected ? snapshot.Logs : null;
+            if (!ReferenceEquals(logs, _lastLogs) || snapshot?.LogReset == true || snapshot?.NewSession == true)
             {
-                _lastLogs = snapshot.Logs;
-                var recent = (snapshot.Logs ?? new List<ActivityItem>()).Take(4).ToList();
-                RecentList.ItemsSource = recent;
-                RecentEmpty.Visibility = recent.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-                LastEventText.Visibility = recent.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+                RecentList.ItemsSource = logs?.Take(4).ToList();
+                _lastLogs = logs;
             }
 
-            if (_lastLogs != null && _lastLogs.Count > 0)
-                LastEventText.Text = "最近动态：" + _lastLogs[0].TimeText + " · " + _lastLogs[0].Title;
+            bool any = logs != null && logs.Count > 0;
+            RecentEmpty.Visibility = any ? Visibility.Collapsed : Visibility.Visible;
+            RecentEmptyText.Text = _feedback.EmptyLogText;
+            RecentCacheNote.Visibility = _feedback.UsingCachedLog ? Visibility.Visible : Visibility.Collapsed;
+            // The recent list may use a cached window. Do not present it as a live update.
+            LastEventText.Visibility = any && !_feedback.UsingCachedLog ? Visibility.Visible : Visibility.Collapsed;
+            LastEventText.Text = any ? logs[0].TimeText + " · " + logs[0].Title : string.Empty;
         }
 
         public void ApplySettings(AppSettings settings)
@@ -219,15 +147,9 @@ namespace EverDefault.App
 
         private async void OnPause(object sender, RoutedEventArgs e)
         {
-            if (_snapshot == null || !_snapshot.ServiceRunning || _snapshot.Status == null)
-                return;
-
-            var response = await ProtectionCommands.TogglePauseAsync(_host, _snapshot.Status);
-
-            if (!response.Success)
-                _host.ShowWarning("操作失败：" + response.Error);
-
-            _host.Refresh();
+            var displayed = _feedback;
+            if (displayed?.Connected != true) return;
+            await UpdatePauseAsync(() => ProtectionCommands.ApplyDisplayedActionAsync(_host, displayed));
         }
 
         private void OnPauseMenu(object sender, RoutedEventArgs e)
@@ -252,13 +174,39 @@ namespace EverDefault.App
             if (menu == null || !int.TryParse(menu.Tag as string, out minutes))
                 minutes = 60;
 
-            var response = await ProtectionCommands.PauseForAsync(
-                _host, minutes, _snapshot.Status.MonitoringEnabled);
+            var monitoring = _snapshot.Status.MonitoringEnabled;
+            await UpdatePauseAsync(() => ProtectionCommands.PauseForAsync(_host, minutes, monitoring));
+        }
 
-            if (!response.Success)
-                _host.ShowWarning("操作失败：" + response.Error);
+        private async Task UpdatePauseAsync(Func<Task<IpcResponse>> request)
+        {
+            if (_pauseBusy || !_feedback.Connected) return;
+            _pauseBusy = true;
+            ActionStatus.Visibility = Visibility.Collapsed;
+            UpdateActions();
+            try
+            {
+                var response = await request();
+                if (response?.Success != true)
+                    ShowPauseFailure(response?.Error);
+            }
+            catch (Exception ex)
+            {
+                ShowPauseFailure(ex.Message);
+            }
+            finally
+            {
+                _pauseBusy = false;
+                UpdateActions();
+                _host.Refresh();
+            }
+        }
 
-            _host.Refresh();
+        private void ShowPauseFailure(string error)
+        {
+            ActionStatus.Text = "未能确认操作结果，请核对当前保护状态。";
+            ActionStatus.ToolTip = string.IsNullOrWhiteSpace(error) ? "未收到后台响应。" : error;
+            ActionStatus.Visibility = Visibility.Visible;
         }
 
         private void OnRunNow(object sender, RoutedEventArgs e)
@@ -273,18 +221,12 @@ namespace EverDefault.App
                 return false;
 
             // Polling reuses its published list until a restart or a rules revision.
-            if (confirmed != null && (!ReferenceEquals(snapshot.Rules, confirmed.Rules)
+            if (confirmed != null && (confirmed.Status == null || !ReferenceEquals(snapshot.Rules, confirmed.Rules)
                 || snapshot.Status.StartedUtc != confirmed.Status.StartedUtc
                 || snapshot.Status.RulesRevision != confirmed.Status.RulesRevision))
                 return false;
 
-            bool enabled = false;
-            foreach (var row in snapshot.Rules)
-            {
-                if (row?.Rule == null) return false;
-                enabled |= row.Rule.Enabled;
-            }
-            return enabled;
+            return HomeFeedback.Describe(snapshot, DateTime.UtcNow).CanCheck;
         }
 
         /// <summary>The palette provides the live window snapshot even when Home is hidden.</summary>
@@ -299,7 +241,7 @@ namespace EverDefault.App
             }
 
             _runBusy = true;
-            RunNowButton.IsEnabled = false;
+            UpdateActions();
             try
             {
                 if (snapshot.Rules.Any(r => r.Rule.Enabled && RuleApply.IsDestructive(r.Rule))
@@ -336,7 +278,7 @@ namespace EverDefault.App
             finally
             {
                 _runBusy = false;
-                RunNowButton.IsEnabled = CanRunNow(_snapshot);
+                UpdateActions();
                 _host.Refresh();
             }
         }

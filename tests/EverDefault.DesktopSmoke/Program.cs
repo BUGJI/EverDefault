@@ -204,6 +204,31 @@ namespace EverDefault.DesktopSmoke
             Layout(home);
             Check(!((Button)home.FindName("RunNowButton")).IsEnabled &&
                 ((Button)home.FindName("ReconnectButton")).Visibility != Visibility.Visible, "rule sync failure controls");
+            var title = (TextBlock)home.FindName("StatusTitle");
+            var observed = (TextBlock)home.FindName("ObservedText");
+            Check(title.Text == "正在同步规则" && observed.Text == "—", "unknown counts during rule sync");
+            home.ApplySnapshot(new RefreshSnapshot());
+            Check(title.Text == "未连接到后台" && ((Button)home.FindName("ReconnectButton")).Visibility == Visibility.Visible,
+                "disconnection offers reconnect without claiming the service stopped");
+            // No rules payload, so this exercise never looks up local application recommendations.
+            var pending = Online();
+            pending.Rules = null;
+            pending.Status.MonitoringEnabled = false;
+            pending.Status.PauseUntilUtc = DateTime.UtcNow.AddMinutes(5);
+            home.ApplySnapshot(pending);
+            var pause = (Button)home.FindName("PauseButton");
+            Check((string)pause.Content == "取消暂停" && observed.Text == "0",
+                "disabled plus paused shows the actual action and measured count");
+            pending.Status.MonitoringEnabled = true;
+            pending.LogUnavailable = true;
+            pending.Logs.Add(new ActivityItem { Title = "example", Id = 1 });
+            home.ApplySnapshot(pending);
+            Layout(home);
+            Check((string)pause.Content == "立即恢复" && ((MenuItem)home.FindName("ResumeMenuItem")).IsEnabled,
+                "resume label agrees with the menu");
+            Check(((TextBlock)home.FindName("RecentCacheNote")).Visibility == Visibility.Visible &&
+                ((TextBlock)home.FindName("LastEventText")).Visibility == Visibility.Collapsed,
+                "cached log entries are not presented as live");
             var form = new RuleEditorPanel();
             form.Configure(RuleModule.NameSpace);
             form.BeginNew();

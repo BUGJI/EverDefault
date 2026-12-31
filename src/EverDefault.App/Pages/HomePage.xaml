@@ -67,8 +67,10 @@
                     </Border>
 
                     <StackPanel Grid.Column="1" Margin="16,0,12,0" VerticalAlignment="Center">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock x:Name="StatusTitle" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <WrapPanel Orientation="Horizontal">
+                            <TextBlock x:Name="StatusTitle" FontSize="20" FontWeight="SemiBold"
+                                       AutomationProperties.LiveSetting="Polite"
+                                       TextWrapping="Wrap" VerticalAlignment="Center" />
                             <Border x:Name="ModeBadge" Padding="8,2" Margin="10,2,0,0" CornerRadius="9"
                                     Background="{DynamicResource ControlBackgroundBrush}"
                                     BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1"
@@ -77,21 +79,29 @@
                                 <TextBlock x:Name="ModeLabel" FontSize="{StaticResource FontSizeCaption}"
                                            Foreground="{DynamicResource TextMutedBrush}" />
                             </Border>
-                        </StackPanel>
-                        <TextBlock x:Name="StatusDetail" Style="{StaticResource HintText}" Margin="0,5,0,0" />
+                        </WrapPanel>
+                        <TextBlock x:Name="StatusDetail" Style="{StaticResource HintText}"
+                                   TextWrapping="Wrap" Margin="0,5,0,0" />
+                        <Button x:Name="ManageProtectionButton" Style="{StaticResource SubtleButton}"
+                                Content="管理我的保护" HorizontalAlignment="Left" Visibility="Collapsed"
+                                Margin="0,6,0,0" Padding="9,3" MinHeight="26" Click="OnOpenProtection" />
                         <TextBlock x:Name="LastEventText" Style="{StaticResource HintText}"
                                    FontSize="{StaticResource FontSizeCaption}" Margin="0,5,0,0"
                                    Visibility="Collapsed" TextTrimming="CharacterEllipsis" />
+                        <TextBlock x:Name="ActionStatus" Style="{StaticResource HintText}" Margin="0,5,0,0"
+                                   TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"
+                                   Foreground="{DynamicResource WarningBrush}" />
                     </StackPanel>
 
-                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Button x:Name="ReconnectButton" Content="重试连接" Style="{StaticResource SubtleButton}"
-                                MinWidth="84" MinHeight="30" Margin="0,0,8,0" Visibility="Collapsed" Click="OnReconnect" />
+                    <Button x:Name="ReconnectButton" Content="重试连接" Grid.Column="2"
+                            Style="{StaticResource SubtleButton}" VerticalAlignment="Center"
+                            MinWidth="84" MinHeight="30" Visibility="Collapsed" Click="OnReconnect" />
+                    <StackPanel x:Name="ProtectionActions" Grid.Column="2" Orientation="Horizontal"
+                                Visibility="Collapsed" VerticalAlignment="Center">
                         <Button x:Name="RunNowButton" Content="立即检查并修复" MinWidth="112" Margin="0,0,10,0" Click="OnRunNow"
-                                ToolTip="立即对所有已启用的保护检查一次，发现不一致会自动改回。" />
+                                ToolTipService.ShowOnDisabled="True" />
                         <Button x:Name="PauseButton" Style="{StaticResource PrimarySplitLeft}"
-                                MinWidth="108" Click="OnPause"
-                                ToolTip="点击暂停 1 小时；点右侧箭头可选择其他时长" />
+                                MinWidth="108" Click="OnPause" ToolTipService.ShowOnDisabled="True" />
                         <Button x:Name="PauseMenuButton" Style="{StaticResource PrimarySplitRight}"
                                 AutomationProperties.Name="选择暂停时长" ToolTip="选择暂停时长"
                                 Click="OnPauseMenu">
@@ -104,7 +114,7 @@
                                     <MenuItem Header="暂停 15 分钟" Tag="15" Click="OnPauseFor" />
                                     <MenuItem Header="暂停 1 小时" Tag="60" Click="OnPauseFor" />
                                     <MenuItem Header="暂停 8 小时" Tag="480" Click="OnPauseFor" />
-                                    <MenuItem Header="立即恢复" Tag="0" Click="OnPauseFor" />
+                                    <MenuItem x:Name="ResumeMenuItem" Header="立即恢复" Tag="0" Click="OnPauseFor" />
                                 </ContextMenu>
                             </Button.ContextMenu>
                         </Button>
@@ -119,7 +129,7 @@
                         BorderBrush="{DynamicResource DangerBrush}" BorderThickness="1"
                         CornerRadius="{StaticResource RadiusCard}" Padding="14,10">
                     <DockPanel>
-                        <Button DockPanel.Dock="Right" Content="查看并处理" MinWidth="96" Margin="12,0,0,0"
+                        <Button DockPanel.Dock="Right" Content="查看记录" MinWidth="96" Margin="12,0,0,0"
                                 Click="OnOpenFailed" />
                         <TextBlock DockPanel.Dock="Left" Text="&#xE7BA;" Style="{StaticResource IconGlyph}"
                                    FontSize="14" Foreground="{DynamicResource DangerBrush}"
@@ -220,7 +230,7 @@
                                     <TextBlock Text="&#xE7BA;" Style="{StaticResource IconGlyph}"
                                                FontSize="13" Foreground="{DynamicResource DangerBrush}"
                                                VerticalAlignment="Center" Margin="0,0,6,0" />
-                                    <TextBlock Text="需要处理" Style="{StaticResource StatLabel}" VerticalAlignment="Center" />
+                                    <TextBlock Text="失败次数" Style="{StaticResource StatLabel}" VerticalAlignment="Center" />
                                 </StackPanel>
                                 <TextBlock x:Name="FailedText" Style="{StaticResource StatValue}" FontSize="22" Text="0" />
                             </StackPanel>
@@ -267,7 +277,7 @@
                                         <TextBlock Text="&#xE73E;" Style="{StaticResource IconGlyph}" FontSize="11"
                                                    Foreground="{DynamicResource SuccessBrush}" VerticalAlignment="Center"
                                                    Margin="0,0,4,0" />
-                                        <TextBlock Text="已保护" FontSize="{StaticResource FontSizeCaption}"
+                                        <TextBlock Text="已配置" FontSize="{StaticResource FontSizeCaption}"
                                                    Foreground="{DynamicResource SuccessBrush}" />
                                     </StackPanel>
                                 </Border>
@@ -304,7 +314,7 @@
                                         <TextBlock Text="&#xE73E;" Style="{StaticResource IconGlyph}" FontSize="11"
                                                    Foreground="{DynamicResource SuccessBrush}" VerticalAlignment="Center"
                                                    Margin="0,0,4,0" />
-                                        <TextBlock Text="已保护" FontSize="{StaticResource FontSizeCaption}"
+                                        <TextBlock Text="已配置" FontSize="{StaticResource FontSizeCaption}"
                                                    Foreground="{DynamicResource SuccessBrush}" />
                                     </StackPanel>
                                 </Border>
@@ -352,7 +362,7 @@
                                        Foreground="{DynamicResource SuccessBrush}"
                                        HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
-                        <TextBlock Text="推荐保护都已完成" FontWeight="SemiBold"
+                        <TextBlock Text="推荐保护已配置" FontWeight="SemiBold"
                                    FontSize="{StaticResource FontSizeSection}" VerticalAlignment="Center"
                                    Margin="10,0,12,0" />
                     </StackPanel>
@@ -365,6 +375,9 @@
                         <Button DockPanel.Dock="Right" Content="查看全部" Style="{StaticResource SubtleButton}"
                                 MinWidth="82" MinHeight="28" Padding="10,2" FontSize="{StaticResource FontSizeCaption}"
                                 Click="OnOpenActivity" />
+                        <TextBlock x:Name="RecentCacheNote" DockPanel.Dock="Right" Style="{StaticResource HintText}"
+                                   Text="上次同步的记录" Margin="0,0,12,0" VerticalAlignment="Center"
+                                   Visibility="Collapsed" />
                         <TextBlock Text="最近活动" Style="{StaticResource SectionHeader}" VerticalAlignment="Center" />
                     </DockPanel>
 
@@ -372,7 +385,7 @@
                         <TextBlock Text="&#xE81C;" Style="{StaticResource IconGlyph}"
                                    FontSize="22" Foreground="{DynamicResource TextMutedBrush}"
                                    HorizontalAlignment="Center" />
-                        <TextBlock Style="{StaticResource HintText}" Margin="0,6,0,0"
+                        <TextBlock x:Name="RecentEmptyText" Style="{StaticResource HintText}" Margin="0,6,0,0"
                                    HorizontalAlignment="Center"
                                    Text="暂无活动" />
                     </StackPanel>
@@ -426,7 +439,6 @@
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
 
-                    <TextBlock x:Name="ActionStatus" Style="{StaticResource HintText}" Margin="0,8,0,0" />
                 </StackPanel>
             </Border>
         </StackPanel>

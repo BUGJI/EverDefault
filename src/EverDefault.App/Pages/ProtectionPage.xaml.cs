@@ -269,8 +269,48 @@ namespace EverDefault.App
             if (item == null || item.Rules.Count == 0)
                 return;
 
-            var target = item.Rules[0];
-            var window = new RuleEditorWindow(_host, item.Module, target)
+            var target = item.DirectEditTarget;
+            if (target != null)
+            {
+                await EditRuleAsync(target);
+                return;
+            }
+
+            // The card summarizes several rules, but an editor owns one specific ID.
+            CreateRuleChoiceMenu(item, (FrameworkElement)sender).IsOpen = true;
+        }
+
+        internal ContextMenu CreateRuleChoiceMenu(ProtectionItem item, FrameworkElement anchor)
+        {
+            var menu = new ContextMenu
+            {
+                PlacementTarget = anchor,
+                Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom,
+                MaxHeight = 420,
+                ItemsSource = item.EditChoices(),
+                Template = (ControlTemplate)FindResource("RuleChoiceMenuTemplate"),
+                ItemsPanel = (ItemsPanelTemplate)FindResource("RuleChoicePanel"),
+                ItemContainerStyle = (Style)FindResource("RuleChoiceStyle")
+            };
+            menu.AddHandler(MenuItem.ClickEvent, new RoutedEventHandler(OnChooseRule));
+            return menu;
+        }
+
+        private async void OnChooseRule(object sender, RoutedEventArgs e)
+        {
+            if ((e.OriginalSource as MenuItem)?.Header is RuleRow row)
+                await EditRuleAsync(row.Rule);
+        }
+
+        private async Task EditRuleAsync(RuleBase target)
+        {
+            if (!IsCurrent(target))
+            {
+                _host.ShowWarning("规则已变化或后台已断开，请刷新后重新选择。");
+                return;
+            }
+
+            var window = new RuleEditorWindow(_host, target.Module, target)
             {
                 Owner = Window.GetWindow(this),
                 ExistingStillCurrent = () => IsCurrent(target)
@@ -294,10 +334,10 @@ namespace EverDefault.App
                 return;
 
             var minutes = MinutesFrom(sender);
-            var until = minutes > 0 ? DateTime.UtcNow.AddMinutes(minutes) : (DateTime?)null;
-            var changed = RuleClone.CloneAll(item.Rules);
-            foreach (var rule in changed)
-                rule.PausedUntilUtc = until;
+            var changed = minutes > 0
+                ? ProtectionCommands.PauseRules(item.Rules, DateTime.UtcNow.AddMinutes(minutes))
+                : ProtectionCommands.ResumeRules(item.Rules);
+            if (changed.Count == 0) return;
 
             var message = minutes > 0
                 ? "已暂停 " + DescribeDuration(minutes) + "，到时会自动恢复。"
@@ -366,8 +406,7 @@ namespace EverDefault.App
             if (item == null)
                 return;
 
-            if (!_host.Confirm("删除保护「" + item.Title + "」？\n之后其他程序修改它时不会再被改回。",
-                    "删除保护", true))
+            if (!_host.Confirm(item.DeletePrompt(), item.DeleteLabel, true))
                 return;
 
             if (!_serviceRunning || !ProtectionEdits.StillCurrent(item.Rules, _lastRules))
@@ -454,7 +493,7 @@ namespace EverDefault.App
             foreach (var row in rows)
             {
                 if (!remaining.TryGetValue(row.Rule.Id, out var original)) continue;
-                if (!RuleDraft.SameContent(original, row.Rule)) return false;
+                if (!RuleDraft.StillCurrent(original, row.Rule, true)) return false;
                 remaining.Remove(row.Rule.Id);
                 if (remaining.Count == 0) return true;
             }

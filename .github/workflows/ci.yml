@@ -30,3 +30,15 @@ jobs:
       - name: Run isolated desktop regression tests and WPF checks
         shell: pwsh
         run: ./tests/Verify-Desktop.ps1 -SkipBuild
+
+      - name: Check a temporary Windows preference on the hosted runner
+        if: runner.environment == 'github-hosted' && runner.os == 'Windows'
+        shell: pwsh
+        env:
+          EVERDEFAULT_HOSTED_WATCH_TEST: '1'
+        run: |
+          $results = Join-Path $env:RUNNER_TEMP 'watch-results'
+          dotnet test tests/EverDefault.Tests -c Release --no-build --filter "FullyQualifiedName~WindowsWatchLatencyTests" --results-directory $results --logger "trx;LogFileName=watch.trx" --logger "console;verbosity=detailed"
+          if ($LASTEXITCODE) { throw 'Windows preference test failed.' }
+          [xml]$report = Get-Content -LiteralPath (Join-Path $results 'watch.trx') -Raw
+          if ([int]$report.TestRun.ResultSummary.Counters.passed -ne 1) { throw 'Windows preference test did not run.' }

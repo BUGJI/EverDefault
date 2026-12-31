@@ -49,6 +49,7 @@ namespace EverDefault.App
         internal bool RulesSubmitted { get; private set; }
         internal bool RulesSaved { get; private set; }
         internal bool Completed { get; private set; }
+        internal AppSettings SavedSettings { get; private set; }
         private bool _busy;
 
         internal async Task<string> SaveAsync(IAppHost host, AppSettings settings, bool startup, List<string> payload)
@@ -75,14 +76,22 @@ namespace EverDefault.App
                             + RuleApply.DescribeResult(result);
                 }
 
-                var pending = PipeJson.Deserialize<AppSettings>(PipeJson.Serialize(settings));
-                pending.RunAtStartup = startup;
+                // Rules may have taken time to apply. Re-read even when retrying only
+                // settings, and do not undo a startup change made outside the wizard.
+                var latest = await host.SendAsync(IpcProtocol.CommandGetSettings);
+                if (latest?.Success != true)
+                    return SettingsFailure(latest?.Error ?? "无法读取当前设置。");
+                var expected = SettingsWrite.ReadCurrent(latest.Payload);
+                var pending = PipeJson.Deserialize<AppSettings>(PipeJson.Serialize(expected));
+                if (startup != settings.RunAtStartup) pending.RunAtStartup = startup;
                 pending.OnboardingCompleted = true;
-                var response = await host.SendAsync(IpcProtocol.CommandSaveSettings, pending);
+                var response = await host.SendAsync(IpcProtocol.CommandSaveSettings,
+                    SettingsWrite.Create(pending, expected));
                 if (response?.Success != true)
                     return SettingsFailure(response?.Error);
 
-                settings.RunAtStartup = startup;
+                SavedSettings = pending;
+                settings.RunAtStartup = pending.RunAtStartup;
                 settings.OnboardingCompleted = true;
                 Completed = true;
                 return null;
@@ -393,7 +402,7 @@ namespace EverDefault.App
                     return;
                 }
 
-                _host.ApplyUserSettings(_settings);
+                _host.ApplyUserSettings(_save.SavedSettings);
                 _host.Refresh();
             }
             catch (Exception ex) when (!(ex is OutOfMemoryException))

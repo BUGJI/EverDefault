@@ -621,8 +621,10 @@ namespace EverDefault.App
                     return true; // Debounced edits or SaveNowAsync will submit the newer form.
                 if (latest?.Success != true)
                     throw new InvalidDataException(latest?.Error ?? "无法获取最新设置。");
-                merged = MergeEdits(baseline, settings, PipeJson.Deserialize<AppSettings>(latest.Payload));
-                response = await _host.SendAsync(IpcProtocol.CommandSaveSettings, merged);
+                var expected = SettingsWrite.ReadCurrent(latest.Payload);
+                merged = MergeEdits(baseline, settings, expected);
+                response = await _host.SendAsync(IpcProtocol.CommandSaveSettings,
+                    SettingsWrite.Create(merged, expected));
             }
             catch (Exception ex)
             {
@@ -644,6 +646,10 @@ namespace EverDefault.App
             if (response?.Success != true)
             {
                 _saveFailed = true;
+                // A later edit may have armed the debounce while the save was in flight.
+                // A conflict must remain visible until the user chooses how to proceed.
+                if (string.Equals(response?.Error, SettingsWrite.ConflictMessage, StringComparison.Ordinal))
+                    _saveTimer.Stop();
                 StatusText.Text = "保存失败：" + (response?.Error ?? "未收到后台响应。") + "（修改尚未保存，下次改动时会重试）";
                 return false;
             }

@@ -26,6 +26,7 @@ namespace EverDefault.Service.Hosting
         private readonly IBaselineStore _baselines;
         private readonly IChangeLogStore _log;
         private readonly ISettingsStore _settings;
+        private readonly SettingsWriter _settingsWriter;
         private readonly OsInfo _os;
         private readonly Dictionary<RuleModule, IRuleModuleHandler> _handlers;
         private readonly ModuleContext _context;
@@ -45,8 +46,8 @@ namespace EverDefault.Service.Hosting
         private volatile UserScope _userScope;
         private List<string> _scopeSids = new List<string>();
         private DateTime _startedUtc;
-        private int _rulesRevision = 1;
         private int _logGeneration;
+        private int _logRetentionRevision;
         private bool _disposed;
 
         public event Action<string> Trace;
@@ -71,6 +72,7 @@ namespace EverDefault.Service.Hosting
             _baselines = baselines;
             _log = log;
             _settings = settings;
+            _settingsWriter = new SettingsWriter(settings);
             _os = os;
 
             log.Appended += _metrics.OnLogAppended;
@@ -134,8 +136,6 @@ namespace EverDefault.Service.Hosting
         {
             lock (_reloadSync)
             {
-                Interlocked.Increment(ref _rulesRevision);
-
                 var settings = _settings.Load();
                 _authorization = new IpcAuthorizationPolicy(HostMode, settings.ServiceAuthorizedSids);
                 _userScope = new UserScope(settings.TargetUserScope);
@@ -257,7 +257,8 @@ namespace EverDefault.Service.Hosting
                 if (days <= 0)
                     days = 30;
 
-                _log.Maintenance(DateTime.UtcNow.AddDays(-days), MaxLogEntries);
+                if (_log.Maintenance(DateTime.UtcNow.AddDays(-days), MaxLogEntries) > 0)
+                    Interlocked.Increment(ref _logRetentionRevision);
             }
             catch (Exception ex)
             {
@@ -295,7 +296,7 @@ namespace EverDefault.Service.Hosting
 
         public ServiceStatus GetStatus()
         {
-            var snapshot = _catalog.Current;
+            var snapshot = _catalog.Read(out var revision);
             var settings = _settings.Load();
 
             return new ServiceStatus
@@ -308,21 +309,24 @@ namespace EverDefault.Service.Hosting
                 Version = typeof(EngineHost).Assembly.GetName().Version.ToString(),
                 StartedUtc = _startedUtc,
                 ActiveWatchers = _watchers.ActiveCount,
-                RuleCount = snapshot.Rules.Count,
+                RuleCount = snapshot.RuleCount,
                 ObservedCount = _metrics.ObservedCount,
                 BlockedCount = _metrics.BlockedCount,
                 FailedCount = _metrics.FailedCount,
-                RulesRevision = Volatile.Read(ref _rulesRevision),
+                RulesRevision = revision,
                 LogGeneration = Volatile.Read(ref _logGeneration),
-                LogLastId = _metrics.LogLastId
+                LogRetentionRevision = Volatile.Read(ref _logRetentionRevision),
+                LogLastId = _log.LastId
             };
         }
 
         public RuleListResult GetRules()
         {
-            var snapshot = _catalog.Current;
+            var snapshot = _catalog.Read(out var revision);
             return new RuleListResult
             {
+                RulesRevision = revision,
+                StartedUtc = _startedUtc,
                 Rules = snapshot.Rules.ToList(),
                 Conflicts = snapshot.ConflictReports.Select(c => c.ToString()).ToList(),
                 ConflictingRuleIds = snapshot.Conflicting.ToList()
@@ -462,40 +466,27 @@ namespace EverDefault.Service.Hosting
             return _settings.Load();
         }
 
-        public void SaveSettings(AppSettings settings)
+        public void SaveSettings(AppSettings settings, AppSettings expected = null)
         {
-            if (settings == null)
-                return;
-
-            // Pausing is runtime state owned by PauseAll/ResumeAll. A settings save from the UI
-            // may carry a stale PauseUntilUtc, so never let it clear an active pause.
-            var existing = _settings.Load();
-            settings.PauseUntilUtc = existing.PauseUntilUtc;
-            _settings.Save(settings);
-            MaintainLog(settings);
+            _settingsWriter.Save(settings, expected);
+            MaintainLog(_settings.Load());
             Reload();
         }
 
         public void SetMonitoring(bool enabled)
         {
-            var settings = _settings.Load();
-            settings.MonitoringEnabled = enabled;
-            _settings.Save(settings);
+            _settingsWriter.SetMonitoring(enabled);
             Reload();
         }
 
         public void PauseAll(int minutes)
         {
-            var settings = _settings.Load();
-            settings.PauseUntilUtc = DateTime.UtcNow.AddMinutes(Math.Max(1, minutes));
-            _settings.Save(settings);
+            _settingsWriter.SetPause(DateTime.UtcNow.AddMinutes(Math.Max(1, minutes)));
         }
 
         public void ResumeAll()
         {
-            var settings = _settings.Load();
-            settings.PauseUntilUtc = null;
-            _settings.Save(settings);
+            _settingsWriter.SetPause(null);
         }
 
         public List<NameSpaceScanEntry> ScanNameSpaces()

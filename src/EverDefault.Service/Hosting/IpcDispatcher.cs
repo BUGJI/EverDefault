@@ -119,7 +119,8 @@ namespace EverDefault.Service.Hosting
                         return IpcResponse.Ok(PipeJson.Serialize(_host.GetSettings()));
 
                     case IpcProtocol.CommandSaveSettings:
-                        _host.SaveSettings(PipeJson.Deserialize<AppSettings>(request.Payload));
+                        var next = SettingsWrite.Parse(request.Payload, out var expected);
+                        _host.SaveSettings(next, expected);
                         return IpcResponse.Ok();
 
                     case IpcProtocol.CommandSetMonitoring:

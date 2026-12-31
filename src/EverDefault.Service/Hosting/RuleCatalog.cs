@@ -24,6 +24,9 @@ namespace EverDefault.Service.Hosting
         private readonly HashSet<Guid> _conflictingIds;
         private readonly IReadOnlyCollection<Guid> _conflictingView;
 
+        // Status polling needs only the count. Reading Rules clones every nested collection.
+        public int RuleCount => _rules.Count;
+
         public static readonly RuleCatalogSnapshot Empty = new RuleCatalogSnapshot(
             new List<RuleBase>(),
             new List<ConflictReport>(),
@@ -143,6 +146,16 @@ namespace EverDefault.Service.Hosting
         private readonly object _sync = new object();
         private readonly RuleConflictDetector _detector = new RuleConflictDetector();
         private RuleCatalogSnapshot _snapshot = RuleCatalogSnapshot.Empty;
+        private int _revision = 1;
+
+        internal RuleCatalogSnapshot Read(out int revision)
+        {
+            lock (_sync)
+            {
+                revision = _revision;
+                return _snapshot;
+            }
+        }
 
         public RuleCatalogSnapshot Current
         {
@@ -172,7 +185,12 @@ namespace EverDefault.Service.Hosting
 
             var snapshot = new RuleCatalogSnapshot(list.AsReadOnly(), reports.AsReadOnly(), conflicting);
             lock (_sync)
+            {
+                // Publish both values together. A slow or failed rebuild must never
+                // label the previous list with the next version.
                 _snapshot = snapshot;
+                _revision = _revision == int.MaxValue ? 1 : _revision + 1;
+            }
 
             return snapshot;
         }

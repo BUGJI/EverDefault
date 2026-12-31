@@ -36,7 +36,14 @@ namespace EverDefault.Persistence
                 {
                     // The lookup describes committed rows only. Pending edits to other
                     // rules cannot invalidate it, even when a batch is cancelled.
-                    if (_index == null) _index = Load().ToLookup(b => b.RuleId);
+                    if (_index == null)
+                    {
+                        // An unavailable file may reappear after a restore. Don't
+                        // pin a fabricated empty snapshot on a read-only miss.
+                        var loaded = Load(allowMissing: _batchDepth == 0);
+                        if (loaded == null) return Array.Empty<BaselineRecord>();
+                        _index = loaded.ToLookup(b => b.RuleId);
+                    }
                     rows = _index[ruleId];
                 }
                 return rows.Select(b => Copy(b, ruleId)).ToList();
@@ -195,14 +202,19 @@ namespace EverDefault.Persistence
             }
         }
 
-        private List<BaselineRecord> Load()
+        private List<BaselineRecord> Load(bool allowMissing = false)
         {
             if (_cache == null)
             {
                 // A damaged baseline is not evidence that the original value was absent.
-                var rows = JsonFile.ReadStrict<List<BaselineRecord>>(_path) ?? new List<BaselineRecord>();
-                if (rows.Contains(null))
-                    throw new InvalidDataException("Invalid null baseline.");
+                var rows = JsonFile.ReadStrict<List<BaselineRecord>>(_path);
+                if (rows == null)
+                {
+                    if (allowMissing) return null;
+                    rows = new List<BaselineRecord>();
+                }
+                if (rows.Any(row => row == null || !row.HasExistenceState()))
+                    throw new InvalidDataException("Invalid baseline or missing Exists field.");
                 _cache = rows;
             }
             return _cache;

@@ -42,7 +42,10 @@ namespace EverDefault.Registry.Access
                     StringComparison.OrdinalIgnoreCase));
 
                 if (!exists)
-                    return RegistryValueData.Missing(fullKeyPath, valueName);
+                    return new RegistryValueData
+                    {
+                        KeyPath = fullKeyPath, Name = valueName, ConfirmedAbsent = true
+                    };
 
                 var kind = key.GetValueKind(valueName ?? string.Empty);
                 var raw = key.GetValue(valueName ?? string.Empty, null, Win32.RegistryValueOptions.DoNotExpandEnvironmentNames);
